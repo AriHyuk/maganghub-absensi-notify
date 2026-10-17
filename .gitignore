@@ -25,3 +25,7 @@ Thumbs.db
 .idea/
 
 .chrome-profile/
+
+# Debug artifacts
+auto-login-error.png
+login_page.html

@@ -67,3 +67,38 @@ return res.status(200).json({
 ```
 
 Dengan langkah di atas, jika bot kembali *silent*, panggil endpoint `/api/cron` secara manual di browser dan baca key `telegram_error` pada file JSON yang muncul.
+
+---
+
+## ⚠️ Kasus 2: Notifikasi "Angin-anginan" & Sering Ngaret / Weekend Tidak Muncul (Oktober 2026)
+
+### 1. Gejala
+1. Notifikasi jam 15:00 WIB di hari kerja terkadang datang terlambat (ngaret 15–45 menit).
+2. Di akhir pekan (Sabtu & Minggu), pesan liburan (`🏖️ Weekend Vibe Check!`) tidak pernah masuk sama sekali.
+
+### 2. Akar Masalah (Dual Runner Mismatch)
+Sistem ini memiliki dua runner terpisah: **GitHub Actions** (`notify.yml`) dan **Vercel Cron** (`vercel.json`).
+
+| Runner | Jadwal Aktif | Karakteristik & Kendala |
+| :--- | :--- | :--- |
+| **GitHub Actions** (`notify.yml`) | `*/30 1-11 * * 1-5` (08:00–18:00 WIB, Senin–Jumat) | **Queue Delay:** Pada jam-jam sibuk global (08:00 UTC / 15:00 WIB), runner gratisan GitHub Actions sering mengalami antrean sehingga eksekusi terlambat.<br>**Libur Weekend:** Expression `1-5` hanya berjalan hari Senin–Jumat; **Sabtu dan Minggu tidak pernah jalan sama sekali**. |
+| **Vercel Cron** (`vercel.json`) | `55 0 * * *` (07:55 WIB setiap hari) | **Tertinggal di Mode Uji Coba:** Nilai `55 0 * * *` adalah sisa testing tanggal 30 September yang belum dikembalikan ke `0 8 * * *` (15:00 WIB).<br>Ketika cron nembak jam 07:55 WIB, guard clause di `api/cron.js` (`currentHour >= 15`) menolak eksekusi, sehingga pemanggilan menjadi **NO-OP**. |
+
+**Kesimpulan:**
+- Pada hari kerja, notifikasi jam 15:00 WIB murni dieksekusi oleh GitHub Actions yang sering terkena delay antrean runner.
+- Pada akhir pekan, GitHub Actions mati (`1-5`) dan Vercel Cron nembak di jam yang salah (07:55 WIB). Akibatnya, logic weekend di jam 15:00 WIB **tidak ada yang memicu sama sekali**.
+
+### 3. Solusi & Best Practices
+1. **Kembalikan Jadwal Vercel Cron ke Jam 15:00 WIB:**
+   Ubah `vercel.json` agar cron `/api/cron` berjalan setiap hari pukul 08:00 UTC (15:00 WIB):
+   ```json
+   {
+     "path": "/api/cron",
+     "schedule": "0 8 * * *"
+   }
+   ```
+   *Keunggulan:* Vercel Cron berjalan tepat pada menitnya (zero queue delay) dan aktif setiap hari (Senin–Minggu), sehingga notifikasi weekend dan reminder jam 15:00 hari kerja terkirim presisi.
+2. **Pisahkan Peran Runner dengan Jelas:**
+   - **Vercel Cron:** Khusus untuk trigger waktu kritis (Alarm pagi jam 05:00, Reminder jam 15:00, dan Weekend check).
+   - **GitHub Actions:** Khusus untuk polling status berkala (tiap 30 menit) saat jam kerja untuk memantau status approval mentor.
+
