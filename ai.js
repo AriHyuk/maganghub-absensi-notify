@@ -116,16 +116,20 @@ export async function generateJournalDraft(rawInput) {
 /**
  * Generate kata-kata motivasi pagi jam 05:00 WIB + countdown gajian
  */
-export async function generateMorningMotivation(daysUntilGajian = 27) {
+export async function generateMorningMotivation(daysUntilGajian = 2, targetDateFormatted = '20 Oktober 2026') {
+  const countdownText = daysUntilGajian === 0
+    ? `hari ini mulai pukul 16:00 WIB (${targetDateFormatted})`
+    : `sisa ${daysUntilGajian} hari lagi (${targetDateFormatted})`;
+
   const prompt = `
 Kamu adalah asisten pribadi yang ramah, asik, dan suportif untuk seorang anak magang di MagangHub Kemnaker.
 Tugasmu: Buatkan sapaan selamat pagi jam 05:00 WIB yang segar, ceria, sedikit humor relate khas anak magang/korporat santai (jangan toxic positivity, tapi bikin melek dan semangat).
-Sertakan info bahwa sisa ${daysUntilGajian} hari lagi menuju pembukaan pengajuan uang saku (gajian) tanggal 20 Oktober 2026.
+Sertakan info bahwa pembukaan pengajuan uang saku (gajian) ${countdownText}.
 
 Format yang diinginkan:
 🌅 Sapaan pembuka semangat pagi
 💡 Quote motivasi magang/kerja hari ini (singkat & ngena)
-💸 Countdown gajian (sisa ${daysUntilGajian} hari lagi) & pengingat absen masuk
+💸 Countdown gajian (${countdownText}) & pengingat absen masuk
 
 Output markdown bersih, pakai emoji yang ceria.
 `;
@@ -144,11 +148,15 @@ Output markdown bersih, pakai emoji yang ceria.
   }
 
   // Template fallback ceria
+  const fallbackCountdown = daysUntilGajian === 0
+    ? `🚨 <b>Hari ini dibuka!</b> Jendela pengajuan uang saku dibuka pukul 16:00 WIB nanti (${targetDateFormatted})!`
+    : `⏳ <b>H-${daysUntilGajian}</b> menuju pembukaan pengajuan uang saku (${targetDateFormatted})!`;
+
   return (
     `🌅 <b>Selamat Pagi Bro! Semangat Menyambut Hari Baru!</b>\n\n` +
     `💡 <i>"Kerja keraslah hari ini sampai mentor lo bilang: 'Udah dek, absennya udah saya approve semua, kamu pulang aja'."</i>\n\n` +
     `💸 <b>Info Uang Saku:</b>\n` +
-    `⏳ <b>H-${daysUntilGajian}</b> menuju pembukaan pengajuan uang saku (20 Oktober 2026)!\n\n` +
+    `${fallbackCountdown}\n\n` +
     `Jangan lupa nanti clock-in dan catat progres kerjaan lo ya. Let's get that bread! 🍞🚀`
   );
 }

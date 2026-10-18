@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { generateMorningMotivation } from '../ai.js';
-import { calculateDaysRemaining } from '../gajian.js';
+import { calculateDaysRemaining, getGajianCycleInfo } from '../gajian.js';
 import { calculateInternshipProgress } from '../rekap.js';
 import { getSession, refreshAccessToken } from '../sessionStore.js';
 
@@ -98,6 +98,8 @@ export default async function handler(req, res) {
   let currentToken = session.token;
   let currentCookie = session.cookie;
 
+  const gajianInfo = getGajianCycleInfo();
+
   // FITUR 1: ALARM MOTIVASI PAGI JAM 05:00 WIB
   // Pakai window >= 5 && <= 6 supaya tidak miss kalau Vercel sedikit delay
   if (currentHour >= 5 && currentHour <= 6) {
@@ -105,8 +107,8 @@ export default async function handler(req, res) {
     const alreadySent = await kvGet(alarmKey);
     if (!alreadySent) {
       console.log('🌅 Alarm pagi terdeteksi! Mengirim motivasi...');
-      const daysUntilGajian = calculateDaysRemaining('2026-10-20T16:00:00+07:00');
-      const motivationMessage = await generateMorningMotivation(daysUntilGajian);
+      const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
+      const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
       await sendTelegramNotification(motivationMessage, CHAT_ID);
       await kvSet(alarmKey, '1', 86400); // lock 24 jam
     } else {
@@ -114,15 +116,15 @@ export default async function handler(req, res) {
     }
   }
 
-  // FITUR 2: ALERT PEMBUKAAN JENDELA PENGAJUAN (20 Oktober Jam 16:00 WIB)
-  if (targetDate === '2026-10-20' && currentHour >= 16) {
-    const alertKey = 'submission_open_alert_sent';
+  // FITUR 2: ALERT PEMBUKAAN JENDELA PENGAJUAN (Setiap Tanggal 20 Jam 16:00 WIB)
+  if (targetDate === gajianInfo.targetDateOnly && currentHour >= 16) {
+    const alertKey = `submission_open_alert_sent_${gajianInfo.targetDateOnly}`;
     const alreadySent = await kvGet(alertKey);
     if (!alreadySent) {
       await sendTelegramNotification(
         `🚨 <b>PERHATIAN: JENDELA PENGAJUAN UANG SAKU RESMI DIBUKA!</b> 🚨\n\n` +
-        `Periode pengajuan uang saku bulan ini telah dibuka mulai <b>pukul 16:00 WIB hari ini</b>.\n` +
-        `⏳ <b>Batas Akhir:</b> 22 Oktober 2026 pukul 23:59 WIB (HANYA 2 HARI!).\n\n` +
+        `Periode pengajuan uang saku bulan ini telah dibuka mulai <b>pukul 16:00 WIB hari ini</b> (${gajianInfo.periodStr}).\n` +
+        `⏳ <b>Batas Akhir:</b> 22 ${gajianInfo.targetMonthName} pukul 23:59 WIB (HANYA 2 HARI!).\n\n` +
         `Segera hubungi dan ingatkan <b>Mentor</b> kamu untuk mengklik tombol <b>Ajukan Pembayaran</b> di portal MagangHub sekarang juga!`,
         CHAT_ID,
         {

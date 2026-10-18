@@ -6,13 +6,65 @@ const SCHEDULE_ID = process.env.SCHEDULE_ID || '19273eb6-983a-4b47-bb6e-6ff4c183
 const PERIOD_START = process.env.PERIOD_START || '2026-09-21';
 
 /**
+ * Hitung siklus pengajuan uang saku bulanan MagangHub (buka tiap tgl 20 jam 16:00 WIB)
+ */
+export function getGajianCycleInfo(now = new Date()) {
+  const wibStr = now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' });
+  const wibDate = new Date(wibStr);
+  const year = wibDate.getFullYear();
+  const month = wibDate.getMonth(); // 0-indexed
+  const day = wibDate.getDate();
+
+  let targetYear = year;
+  let targetMonth = month;
+
+  // Jika sudah lewat tanggal 22, target pengajuan berikutnya adalah tanggal 20 bulan depan
+  if (day > 22) {
+    targetMonth += 1;
+    if (targetMonth > 11) {
+      targetMonth = 0;
+      targetYear += 1;
+    }
+  }
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const targetDateOnly = `${targetYear}-${pad(targetMonth + 1)}-20`;
+  const targetOpensAt = `${targetDateOnly}T16:00:00+07:00`;
+  const targetClosesAt = `${targetYear}-${pad(targetMonth + 1)}-22T23:59:59+07:00`;
+
+  let prevMonth = targetMonth - 1;
+  let prevYear = targetYear;
+  if (prevMonth < 0) {
+    prevMonth = 11;
+    prevYear -= 1;
+  }
+  const months = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+  ];
+
+  const targetMonthName = `${months[targetMonth]} ${targetYear}`;
+  const periodStr = `21 ${months[prevMonth]} – 20 ${months[targetMonth]} ${targetYear}`;
+  const targetDateFormatted = `20 ${targetMonthName}`;
+
+  return {
+    targetOpensAt,
+    targetDateOnly,
+    targetClosesAt,
+    periodStr,
+    targetMonthName,
+    targetDateFormatted,
+  };
+}
+
+/**
  * Hitung selisih hari menuju tanggal pembukaan
  */
 export function calculateDaysRemaining(targetDateStr) {
   const target = new Date(targetDateStr);
   const now = new Date();
   const diffMs = target - now;
-  return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
 }
 
 /**
@@ -55,6 +107,7 @@ export async function getGajianReadiness(token, cookie) {
   }
 
   const progress = calculateInternshipProgress();
+  const gajianInfo = getGajianCycleInfo(now);
 
   return (
     `👤 <b>${progress.name}</b> — <code>${progress.role}</code>\n` +
@@ -62,7 +115,7 @@ export async function getGajianReadiness(token, cookie) {
     `🎯 <b>HARI KE-${progress.currentDay} DARI ${progress.totalDays}</b> (Sisa ${progress.remainingDays} hari · ${progress.batch})\n` +
     `📈 Progress: ${progress.progressBar}\n\n` +
     `💸 <b>STATUS PENGAJUAN UANG SAKU MAGANG</b>\n` +
-    `📅 Periode: 21 September – 20 Oktober 2026\n` +
+    `📅 Periode: ${gajianInfo.periodStr}\n` +
     `📊 Status Klaim: ${countdownText}\n\n` +
     `<i>💡 Catatan: Yang berhak mengklik tombol "Ajukan Pembayaran" adalah <b>Mentor</b> kamu. Pastikan ingatkan mentor saat jendela dibuka ya!</i>`
   );
