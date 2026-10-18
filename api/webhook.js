@@ -202,6 +202,46 @@ async function handleGajian() {
   }
 }
 
+function escapeHtml(str) {
+  if (!str) return '';
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function formatDraftForTelegram(raw) {
+  if (!raw) return '';
+  // Pola regex pemisah 3 bagian: 1. Uraian..., 2. Pembelajaran..., 3. Kendala...
+  const p1 = /(?:^|\n)(?:#*\s*1\.?\s*(?:Uraian Aktivitas|Aktivitas|Kegiatan)[^\n]*)([\s\S]*?)(?=(?:\n#*\s*2\.?\s*(?:Pembelajaran|Insight)|$))/i;
+  const p2 = /(?:^|\n)(?:#*\s*2\.?\s*(?:Pembelajaran(?: yang Diperoleh)?|Insight)[^\n]*)([\s\S]*?)(?=(?:\n#*\s*3\.?\s*(?:Kendala(?: yang Dialami)?|Tantangan)|$))/i;
+  const p3 = /(?:^|\n)(?:#*\s*3\.?\s*(?:Kendala(?: yang Dialami)?|Tantangan)[^\n]*)([\s\S]*)$/i;
+
+  const m1 = raw.match(p1);
+  const m2 = raw.match(p2);
+  const m3 = raw.match(p3);
+
+  if (m1 && m2 && m3) {
+    const s1 = escapeHtml(m1[1].trim());
+    const s2 = escapeHtml(m2[1].trim());
+    const s3 = escapeHtml(m3[1].trim());
+
+    return (
+      `📝 <b>Draf Jurnal Magang (Format Resmi Kemnaker):</b>\n` +
+      `<i>💡 Tip: Tap/klik pada kotak teks di bawah untuk langsung menyalin per kolom form!</i>\n\n` +
+      `1️⃣ <b>Uraian Aktivitas:</b>\n` +
+      `<pre><code>${s1}</code></pre>\n\n` +
+      `2️⃣ <b>Pembelajaran yang Diperoleh:</b>\n` +
+      `<pre><code>${s2}</code></pre>\n\n` +
+      `3️⃣ <b>Kendala yang Dialami:</b>\n` +
+      `<pre><code>${s3}</code></pre>`
+    );
+  }
+
+  return (
+    `📝 <b>Draf Jurnal Magang:</b>\n` +
+    `<i>💡 Tip: Tap/klik pada kotak teks di bawah untuk menyalin:</i>\n\n` +
+    `<pre><code>${escapeHtml(raw.trim())}</code></pre>`
+  );
+}
+
 export default async function handler(req, res) {
   if (req.method === 'GET') {
     return res.status(200).json({ status: 'ok', service: 'MagangHub Bot Vercel Webhook' });
@@ -212,14 +252,24 @@ export default async function handler(req, res) {
   }
 
   const update = req.body;
-  const message = update?.message;
+  const isCallback = !!update?.callback_query;
+  const message = isCallback ? update.callback_query.message : update?.message;
+  const senderChatId = isCallback ? update.callback_query.from.id : message?.chat?.id;
+  const text = (isCallback ? update.callback_query.data : message?.text)?.trim();
+  const callbackQueryId = update?.callback_query?.id;
 
-  if (!message || !message.text) {
+  if (!text) {
     return res.status(200).json({ ok: true });
   }
 
-  const senderChatId = message.chat.id;
-  const text = message.text.trim();
+  // Jawab callback query Telegram agar animasi loading di tombol berhenti
+  if (callbackQueryId) {
+    try {
+      await axios.post(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/answerCallbackQuery`, {
+        callback_query_id: callbackQueryId,
+      });
+    } catch (_) {}
+  }
 
   // Proteksi keamanan: hanya tanggapi owner bot
   if (ALLOWED_CHAT_ID && String(senderChatId) !== String(ALLOWED_CHAT_ID)) {
@@ -229,6 +279,18 @@ export default async function handler(req, res) {
 
   try {
     if (text.startsWith('/start') || text.startsWith('/help')) {
+      const helpButtons = {
+        inline_keyboard: [
+          [
+            { text: '🔍 Status Hari Ini', callback_data: '/status' },
+            { text: '📊 Rekap Bulanan', callback_data: '/rekap' },
+          ],
+          [
+            { text: '💸 Info Uang Saku', callback_data: '/gajian' },
+            { text: '🌐 Buka MagangHub', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' },
+          ],
+        ],
+      };
       await sendTelegram(
         senderChatId,
         `👋 <b>Halo! Asisten Absensi, Jurnal & Gajian MagangHub siap membantu 24/7.</b>\n\n` +
@@ -236,27 +298,54 @@ export default async function handler(req, res) {
         `• <code>/status</code> - Cek status kehadiran & persetujuan hari ini\n` +
         `• <code>/rekap</code> - Dashboard statistik bulanan, progress bar & countdown\n` +
         `• <code>/gajian</code> - Tracking kesiapan pengajuan uang saku & blocker mentor\n` +
-        `• <code>/draft &lt;kegiatan&gt;</code> - Generate narasi jurnal formal (3 bagian resmi)\n` +
-        `• <code>/token &lt;token&gt;</code> - Update token sesi MagangHub langsung dari chat\n` +
+        `• <code>/draft [kegiatan]</code> - Generate narasi jurnal formal (3 kolom siap copas)\n` +
+        `• <code>/token [token]</code> - Update token sesi MagangHub langsung dari chat\n` +
         `• <code>/sync</code> - Panduan sinkronisasi 1-klik dari browser\n` +
-        `• <code>/help</code> - Panduan bantuan`
+        `• <code>/help</code> - Panduan bantuan`,
+        helpButtons
       );
     } else if (text.startsWith('/status')) {
       await sendTelegram(senderChatId, '🔍 <i>Sedang mengambil data absensi terbaru dari MagangHub...</i>');
       const statusText = await getMagangStatus();
-      await sendTelegram(senderChatId, `📊 <b>Status Absensi MagangHub:</b>\n\n${statusText}`);
+      const statusButtons = {
+        inline_keyboard: [
+          [
+            { text: '📊 Rekap Bulanan', callback_data: '/rekap' },
+            { text: '💸 Info Gajian', callback_data: '/gajian' },
+          ],
+          [
+            { text: '🌐 Buka Portal MagangHub', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' },
+          ],
+        ],
+      };
+      await sendTelegram(senderChatId, `📊 <b>Status Absensi MagangHub:</b>\n\n${statusText}`, statusButtons);
     } else if (text.startsWith('/rekap')) {
       await sendTelegram(senderChatId, '📊 <i>Sedang mengkalkulasi rekapitulasi kehadiran dan progress magang...</i>');
       const rekapText = await handleRekap();
-      await sendTelegram(senderChatId, rekapText);
+      const rekapButtons = {
+        inline_keyboard: [
+          [
+            { text: '🔍 Cek Status Hari Ini', callback_data: '/status' },
+            { text: '💸 Info Gajian', callback_data: '/gajian' },
+          ],
+          [
+            { text: '🌐 Buka Riwayat MagangHub', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' },
+          ],
+        ],
+      };
+      await sendTelegram(senderChatId, rekapText, rekapButtons);
     } else if (text.startsWith('/gajian')) {
       await sendTelegram(senderChatId, '💸 <i>Sedang memeriksa kesiapan pengajuan uang saku ke server Kemnaker...</i>');
       const gajianText = await handleGajian();
       const inlineButton = {
         inline_keyboard: [
           [
+            { text: '🔍 Cek Status', callback_data: '/status' },
+            { text: '📊 Rekap Bulanan', callback_data: '/rekap' },
+          ],
+          [
             {
-              text: '🌐 Buka Portal Uang Saku MagangHub',
+              text: '🌐 Buka Portal Uang Saku',
               url: 'https://monev.maganghub.kemnaker.go.id/dashboard/stipend',
             },
           ],
@@ -268,7 +357,7 @@ export default async function handler(req, res) {
       if (!rawToken) {
         await sendTelegram(
           senderChatId,
-          '⚠️ <b>Format salah:</b>\nKetik: <code>/token &lt;token_jwt_kamu&gt;</code>\n\n<i>Atau cukup copas langsung token JWT yang diawali eyJ... ke chat ini.</i>'
+          '⚠️ <b>Format salah:</b>\nKetik: <code>/token [token_jwt_kamu]</code>\n\n<i>Atau cukup copas langsung token JWT yang diawali eyJ... ke chat ini.</i>'
         );
       } else {
         await saveSession({ token: rawToken });
@@ -281,7 +370,7 @@ export default async function handler(req, res) {
     } else if (text.startsWith('/cookie')) {
       const rawCookie = text.replace(/^\/cookie\s*/i, '').trim();
       if (!rawCookie) {
-        await sendTelegram(senderChatId, '⚠️ Format salah. Ketik: <code>/cookie &lt;cookie_string&gt;</code>');
+        await sendTelegram(senderChatId, '⚠️ Format salah. Ketik: <code>/cookie [cookie_string]</code>');
       } else {
         await saveSession({ cookie: rawCookie });
         await sendTelegram(senderChatId, '✅ <b>Cookie Berhasil Diperbarui!</b> 🎉');
@@ -295,17 +384,27 @@ export default async function handler(req, res) {
         `Tarik tombol <b>🚀 Sync MagangHub Bot</b> ke Bookmark Bar browsermu. Setiap kali buka web Kemnaker, cukup klik tombol itu sekali!`
       );
     } else if (text.startsWith('/draft')) {
-      const rawContent = text.replace(/^\/draft\s*/i, '');
-      await sendTelegram(senderChatId, '⏳ <i>Sedang meracik draf jurnal formal dengan Gemini AI...</i>');
-      const draft = await generateJournalDraft(rawContent);
-      await sendTelegram(
-        senderChatId,
-        `📝 <b>Draf Jurnal Magang (Format Resmi):</b>\n\n${draft}\n\n<i>Silakan copy-paste ke portal MagangHub! 👍</i>`
-      );
+      const rawContent = text.replace(/^\/draft\s*/i, '').trim();
+      if (!rawContent) {
+        await sendTelegram(
+          senderChatId,
+          '⚠️ <b>Format draft:</b>\nKetik: <code>/draft [apa yang lo kerjain hari ini]</code>\n\nContoh:\n<code>/draft membuat fitur export excel dan testing endpoint</code>'
+        );
+      } else {
+        await sendTelegram(senderChatId, '⏳ <i>Sedang meracik draf jurnal formal dengan Gemini AI...</i>');
+        const draft = await generateJournalDraft(rawContent);
+        const formattedDraft = formatDraftForTelegram(draft);
+        const draftButtons = {
+          inline_keyboard: [
+            [{ text: '🌐 Buka Form Jurnal MagangHub', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' }],
+          ],
+        };
+        await sendTelegram(senderChatId, formattedDraft, draftButtons);
+      }
     } else {
       await sendTelegram(
         senderChatId,
-        'Perintah tidak dikenali. Ketik <code>/status</code>, <code>/rekap</code>, <code>/gajian</code>, <code>/token &lt;jwt&gt;</code>, atau <code>/draft &lt;kegiatan&gt;</code>.'
+        'Perintah tidak dikenali. Ketik <code>/status</code>, <code>/rekap</code>, <code>/gajian</code>, <code>/token [jwt]</code>, atau <code>/draft [kegiatan]</code>.'
       );
     }
   } catch (error) {

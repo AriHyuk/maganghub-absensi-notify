@@ -98,6 +98,20 @@ export default async function handler(req, res) {
   let currentToken = session.token;
   let currentCookie = session.cookie;
 
+  // Proactive keep-alive: perpanjang masa aktif sesi MagangHub di storage setiap kali cron jam 15:00 berjalan
+  if (currentCookie) {
+    try {
+      const refreshed = await refreshAccessToken(currentCookie);
+      if (refreshed?.token) {
+        currentToken = refreshed.token;
+        currentCookie = refreshed.cookie;
+        console.log('🔄 Sesi MagangHub berhasil diperpanjang secara proaktif.');
+      }
+    } catch (err) {
+      console.warn('⚠️ Proactive refresh dilewati:', err.message);
+    }
+  }
+
   const gajianInfo = getGajianCycleInfo();
 
   // FITUR 1: ALARM MOTIVASI PAGI JAM 05:00 WIB
