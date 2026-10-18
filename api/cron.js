@@ -245,9 +245,68 @@ export default async function handler(req, res) {
       });
     }
 
-    // FITUR 4: NOTIFIKASI APPROVAL MENTOR (dengan deduplication via KV)
+    // FITUR 4: NOTIFIKASI APPROVAL & REJEKSI MENTOR (dengan deduplication via KV)
     const { status, approval_status, reviewed_at } = todayRecord || {};
-    // (Bypass notifikasi approval)
+    let approval_debug_msg = 'Not approved or already notified';
+
+    if (approval_status === 'APPROVED') {
+      const approvedKey = `approved_notif_${targetDate}`;
+      const alreadyNotified = await kvGet(approvedKey);
+
+      if (!alreadyNotified) {
+        console.log('🎉 Status APPROVED terdeteksi! Mengirim notifikasi Telegram...');
+        const formattedReviewTime = reviewed_at
+          ? new Date(reviewed_at).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB'
+          : '-';
+
+        const approvalText =
+          `✅ <b>Jurnal & Absensi Disetujui!</b> 🎉\n\n` +
+          `👤 <b>${progress.name}</b> — <code>${progress.role}</code>\n` +
+          `🎯 <b>HARI KE-${progress.currentDay} DARI ${progress.totalDays}</b> (Sisa ${progress.remainingDays} hari · ${progress.batch})\n` +
+          `📈 Progress: ${progress.progressBar}\n\n` +
+          `📅 <b>Tanggal:</b> <code>${targetDate}</code>\n` +
+          `🕒 <b>Kehadiran:</b> ${status}\n` +
+          `✨ <b>Status Approval:</b> <b>APPROVED</b>\n` +
+          `⏱️ <b>Waktu Review:</b> ${formattedReviewTime}\n\n` +
+          `<i>Mantap, jurnal kamu sudah di-acc mentor! Data sudah aman tercatat di portal. 🚀</i>`;
+
+        approval_debug_msg = await sendTelegramNotification(approvalText, CHAT_ID, {
+          inline_keyboard: [
+            [{ text: '🌐 Buka Portal MagangHub', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' }],
+          ],
+        });
+
+        if (approval_debug_msg === 'Success') {
+          await kvSet(approvedKey, '1', 86400 * 2); // lock 48 jam
+        }
+      } else {
+        console.log('⏭️ Notif APPROVED sudah dikirim sebelumnya hari ini, skip.');
+        approval_debug_msg = 'Skipped due to cache';
+      }
+    } else if (approval_status === 'REJECTED') {
+      const rejectedKey = `rejected_notif_${targetDate}`;
+      const alreadyNotified = await kvGet(rejectedKey);
+
+      if (!alreadyNotified) {
+        console.log('⚠️ Status REJECTED terdeteksi! Mengirim notifikasi Telegram...');
+        const rejectText =
+          `⚠️ <b>PERHATIAN: Jurnal Magang Ditolak Mentor!</b> ⚠️\n\n` +
+          `📅 <b>Tanggal:</b> <code>${targetDate}</code>\n` +
+          `❌ <b>Status Approval:</b> <b>REJECTED</b>\n\n` +
+          `Mentor meminta revisi untuk jurnal hari ini. Segera cek portal MagangHub dan perbaiki catatan aktivitasmu sebelum hari berganti!`;
+
+        const rejectResult = await sendTelegramNotification(rejectText, CHAT_ID, {
+          inline_keyboard: [
+            [{ text: '🌐 Buka Riwayat & Edit Jurnal', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' }],
+          ],
+        });
+
+        if (rejectResult === 'Success') {
+          await kvSet(rejectedKey, '1', 86400 * 2);
+        }
+        approval_debug_msg = rejectResult;
+      }
+    }
 
     return res.status(200).json({
       status: 'ok',
@@ -257,6 +316,7 @@ export default async function handler(req, res) {
         has_tg_token: !!TELEGRAM_TOKEN,
         has_chat_id: !!CHAT_ID,
         chat_id_value: CHAT_ID,
+        approval_debug: approval_debug_msg,
       }
     });
   } catch (err) {
