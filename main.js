@@ -2,10 +2,11 @@ import 'dotenv/config';
 import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
-import { generateJournalDraft, generateMorningMotivation } from './ai.js';
-import { getMonthlyRekap } from './rekap.js';
-import { getGajianReadiness, calculateDaysRemaining, getGajianCycleInfo } from './gajian.js';
+import { generateMorningMotivation } from './ai.js';
+import { calculateDaysRemaining, getGajianCycleInfo } from './gajian.js';
 import { getSession, saveSession } from './sessionStore.js';
+import { isAuthorizedTelegramMessage } from './telegramAuth.js';
+import handleTelegramUpdate from './api/webhook.js';
 
 const AUTH_TOKEN = process.env.AUTH_TOKEN;
 const PARTICIPANT_ID = process.env.PARTICIPANT_ID;
@@ -120,10 +121,9 @@ async function checkStatus(date) {
   const state = loadState();
   const gajianInfo = getGajianCycleInfo();
 
-  // FITUR: ALARM MOTIVASI PAGI JAM 05:00 WIB
-  // Pakai window >= 5 && <= 6 supaya tetap jalan meski GitHub Actions delay beberapa menit
-  if (currentHour >= 5 && currentHour <= 6 && state.lastMorningAlarmDate !== targetDate) {
-    console.log('🌅 Jam 05:xx WIB terdeteksi! Mengirim salam pagi & motivasi gajian...');
+  // Kirim satu kali pada pukul 08.00–08.59 WIB.
+  if (currentHour === 8 && state.lastMorningAlarmDate !== targetDate) {
+    console.log('🌅 Jam 08:xx WIB terdeteksi! Mengirim salam pagi...');
     const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
     const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
     await sendTelegramNotification(motivationMessage, CHAT_ID);
@@ -318,121 +318,18 @@ async function pollTelegramCommands() {
   const tgUrl = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/getUpdates?offset=${lastUpdateId + 1}&timeout=10`;
   try {
     const res = await axios.get(tgUrl, { timeout: 15000 });
-    const updates = res.data?.result || [];
-
-    for (const update of updates) {
+    for (const update of res.data?.result || []) {
       lastUpdateId = update.update_id;
-      const message = update.message;
-      if (!message || !message.text) continue;
-
-      const text = message.text.trim();
-      const senderChatId = message.chat.id;
-
-      if (text.startsWith('/start') || text.startsWith('/help')) {
-        await sendTelegramNotification(
-          `🤖 <b>Halo! Asisten Absensi, Jurnal & Gajian MagangHub siap membantu.</b>\n\n` +
-          `Perintah yang tersedia:\n` +
-          `  <code>/status</code> - Cek status absensi hari ini\n` +
-          `  <code>/rekap</code> - Dashboard statistik bulanan, progress bar & countdown\n` +
-          `  <code>/gajian</code> - Tracking kesiapan pengajuan uang saku & blocker mentor\n` +
-          `  <code>/draft &lt;kegiatan&gt;</code> - Generate teks jurnal formal 3 bagian resmi\n` +
-          `  <code>/help</code> - Menampilkan bantuan ini`,
-          senderChatId
-        );
-      } else if (text.startsWith('/status')) {
-        const state = loadState();
-        const targetDate = getTodayWIB();
-        await sendTelegramNotification(
-          `📋 <b>Status Terakhir Absensi:</b>\n\n` +
-          `📅 Tanggal: <code>${state.date || targetDate}</code>\n` +
-          `✨ Status Approval: <b>${state.approval_status || 'Belum ada data'}</b>\n` +
-          `🕒 Terakhir dicek: ${state.updatedAt ? new Date(state.updatedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB' : '-'}`,
-          senderChatId
-        );
-      } else if (text.startsWith('/rekap')) {
-        await sendTelegramNotification('⏳ <i>Sedang mengkalkulasi rekapitulasi kehadiran...</i>', senderChatId);
-        const session = await getSession();
-        let tok = session.token || AUTH_TOKEN;
-        let cook = session.cookie || COOKIE;
-        try {
-          try {
-            const rekapText = await getMonthlyRekap(tok, cook);
-            await sendTelegramNotification(rekapText, senderChatId);
-          } catch (firstErr) {
-            if (firstErr.response?.status === 401 || firstErr.response?.status === 403) {
-              const refreshed = await refreshAccessToken(cook);
-              if (refreshed) {
-                const rekapText = await getMonthlyRekap(refreshed.token, refreshed.cookie);
-                await sendTelegramNotification(rekapText, senderChatId);
-                return;
-              }
-            }
-            throw firstErr;
-          }
-        } catch (e) {
-          await sendTelegramNotification(`❌ Gagal memuat rekap: ${e.response?.data?.message || e.message}`, senderChatId);
-        }
-      } else if (text.startsWith('/gajian')) {
-        await sendTelegramNotification('⏳ <i>Sedang memeriksa kesiapan pengajuan uang saku ke Kemnaker...</i>', senderChatId);
-        const session = await getSession();
-        let tok = session.token || AUTH_TOKEN;
-        let cook = session.cookie || COOKIE;
-        try {
-          try {
-            const gajianText = await getGajianReadiness(tok, cook);
-            await sendTelegramNotification(gajianText, senderChatId, {
-              inline_keyboard: [
-                [{ text: '🌐 Buka Portal Uang Saku', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/stipend' }],
-              ],
-            });
-          } catch (firstErr) {
-            if (firstErr.response?.status === 401 || firstErr.response?.status === 403) {
-              const refreshed = await refreshAccessToken(cook);
-              if (refreshed) {
-                const gajianText = await getGajianReadiness(refreshed.token, refreshed.cookie);
-                await sendTelegramNotification(gajianText, senderChatId, {
-                  inline_keyboard: [
-                    [{ text: '🌐 Buka Portal Uang Saku', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/stipend' }],
-                  ],
-                });
-                return;
-              }
-            }
-            throw firstErr;
-          }
-        } catch (e) {
-          await sendTelegramNotification(`❌ Gagal memuat status gajian: ${e.response?.data?.message || e.message}`, senderChatId);
-        }
-      } else if (text.startsWith('/token') || (text.startsWith('eyJ') && text.length > 100)) {
-        const rawToken = text.replace(/^\/token\s*/i, '').trim();
-        if (rawToken) {
-          await saveSession({ token: rawToken });
-          await sendTelegramNotification(
-            '✅ <b>Token Berhasil Diperbarui!</b> 🚀\n\n' +
-            'Sesi MagangHub kamu sekarang aktif dan tersimpan ke Database KV & .env. Silakan cek dengan <code>/status</code> atau <code>/gajian</code>.',
-            senderChatId
-          );
-        }
-      } else if (text.startsWith('/sync')) {
-        await sendTelegramNotification(
-          `🔗 <b>Sinkronisasi 1-Klik dari Browser:</b>\n\n` +
-          `Gak perlu lagi buka Vercel! Cukup pasang bookmarklet 1-klik di browser kamu:\n` +
-          `👉 Buka: https://maganghub-absensi-notify.vercel.app\n\n` +
-          `Tarik tombol <b>🔗 Sync MagangHub Bot</b> ke Bookmark Bar browsermu. Setiap kali buka web Kemnaker, cukup klik tombol itu sekali!`,
-          senderChatId
-        );
-      } else if (text.startsWith('/draft')) {
-        const rawContent = text.replace(/^\/draft\s*/i, '');
-        await sendTelegramNotification('✍️ <i>Sedang meracik draf jurnal formal untukmu...</i>', senderChatId);
-        const draft = await generateJournalDraft(rawContent);
-        await sendTelegramNotification(
-          `📝 <b>Draf Jurnal Magang (Format Resmi):</b>\n\n${draft}\n\n<i>Silakan copy-paste ke portal MagangHub! 🚀</i>`,
-          senderChatId
-        );
-      }
+      const message = update.callback_query
+        ? { chat: update.callback_query.message?.chat, from: update.callback_query.from }
+        : update.message;
+      if (!isAuthorizedTelegramMessage(message, CHAT_ID)) continue;
+      const response = { status() { return this; }, json() { return this; } };
+      await handleTelegramUpdate({ method: 'POST', body: update }, response);
     }
   } catch (err) {
-    // Abaikan timeout polling getUpdates
+    if (err.response?.status === 409) console.error('❌ Polling Telegram ditolak: periksa webhook atau bot lain yang sedang berjalan.');
+    else console.error('❌ Polling Telegram gagal:', err.message);
   }
 }
 
@@ -453,7 +350,7 @@ async function main() {
     await sendTelegramNotification(
       `🔴 <b>Bot Absensi: Token Tidak Tersedia!</b>\n\n` +
       `Workflow jalan tapi tidak ada token MagangHub.\n` +
-      `Silakan kirim token via <code>/token eyJ...</code> atau sync via bookmarklet.`
+      `Silakan kirim token via <code>/token eyJ...</code> atau kirim /sync untuk panduan.`
     );
     process.exit(1);
   }
@@ -474,13 +371,16 @@ async function main() {
     console.log(`🤖 Menjalankan mode: Polling Daemon + Interactive Telegram Bot...`);
     await checkStatus();
 
-    setInterval(async () => {
-      await checkStatus();
-    }, CHECK_INTERVAL);
-
-    setInterval(async () => {
+    const runChecks = async () => {
+      try { await checkStatus(); } catch (err) { console.error('❌ Pengecekan gagal:', err.message); }
+      setTimeout(runChecks, CHECK_INTERVAL);
+    };
+    const runPolling = async () => {
       await pollTelegramCommands();
-    }, 3000);
+      setTimeout(runPolling, 3000);
+    };
+    setTimeout(runChecks, CHECK_INTERVAL);
+    void runPolling();
   }
 }
 

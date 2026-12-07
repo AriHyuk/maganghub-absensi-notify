@@ -100,7 +100,7 @@ async function getMagangStatus() {
       '⚠️ <b>Token Belum Dikonfigurasi:</b>\n' +
       'Kirimkan tokenmu langsung ke chat ini dengan format:\n' +
       '<code>/token &lt;token_jwt_kamu&gt;</code>\n' +
-      'Atau gunakan fitur <b>1-Click Sync dari Browser</b>.'
+      'Ketik <code>/sync</code> untuk panduan memperbarui sesi.'
     );
   }
 
@@ -149,9 +149,7 @@ async function getMagangStatus() {
     if (err.response?.status === 401 || err.response?.status === 403) {
       return (
         '❌ <b>Sesi MagangHub Kedaluwarsa (401 Unauthorized):</b>\n\n' +
-        '👉 <b>Cara paling cepat memperbarui (Pilih salah satu):</b>\n' +
-        '1. <b>1-Klik Browser:</b> Buka <a href="https://maganghub-absensi-notify.vercel.app">Halaman Sync Bookmarklet</a> lalu klik bookmark saat buka web Kemnaker.\n' +
-        '2. <b>Chat Bot:</b> Copas token Bearer langsung ke chat ini dengan perintah <code>/token &lt;token&gt;</code>!'
+        'Kirim token baru dengan <code>/token &lt;token&gt;</code> di chat pribadi ini.'
       );
     }
     return `❌ <b>Gagal cek status:</b> ${err.message}`;
@@ -293,14 +291,14 @@ export default async function handler(req, res) {
       };
       await sendTelegram(
         senderChatId,
-        `👋 <b>Halo! Asisten Absensi, Jurnal & Gajian MagangHub siap membantu 24/7.</b>\n\n` +
+        `👋 <b>Halo! Asisten Absensi, Jurnal & Gajian MagangHub siap membantu saat server aktif.</b>\n\n` +
         `Perintah yang tersedia:\n` +
         `• <code>/status</code> - Cek status kehadiran & persetujuan hari ini\n` +
         `• <code>/rekap</code> - Dashboard statistik bulanan, progress bar & countdown\n` +
         `• <code>/gajian</code> - Tracking kesiapan pengajuan uang saku & blocker mentor\n` +
         `• <code>/draft [kegiatan]</code> - Generate narasi jurnal formal (3 kolom siap copas)\n` +
         `• <code>/token [token]</code> - Update token sesi MagangHub langsung dari chat\n` +
-        `• <code>/sync</code> - Panduan sinkronisasi 1-klik dari browser\n` +
+        `• <code>/sync</code> - Panduan memperbarui sesi\n` +
         `• <code>/help</code> - Panduan bantuan`,
         helpButtons
       );
@@ -378,10 +376,8 @@ export default async function handler(req, res) {
     } else if (text.startsWith('/sync')) {
       await sendTelegram(
         senderChatId,
-        `⚡ <b>Sinkronisasi 1-Klik dari Browser:</b>\n\n` +
-        `Gak perlu lagi buka Vercel! Cukup pasang bookmarklet 1-klik di browser kamu:\n` +
-        `🌐 Buka: <a href="https://maganghub-absensi-notify.vercel.app">https://maganghub-absensi-notify.vercel.app</a>\n\n` +
-        `Tarik tombol <b>🚀 Sync MagangHub Bot</b> ke Bookmark Bar browsermu. Setiap kali buka web Kemnaker, cukup klik tombol itu sekali!`
+        `🔐 <b>Perbarui sesi MagangHub</b>\n\n` +
+        `Kirim <code>/token TOKEN_BARU</code> dan jika diperlukan <code>/cookie COOKIE_BARU</code> di chat pribadi ini. Jangan bagikan data sesi kepada orang lain.`
       );
     } else if (text.startsWith('/draft')) {
       const rawContent = text.replace(/^\/draft\s*/i, '').trim();

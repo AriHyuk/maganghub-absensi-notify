@@ -5,11 +5,5 @@
       "source": "/api/telegram",
       "destination": "/api/webhook"
     }
-  ],
-  "crons": [
-    {
-      "path": "/api/cron",
-      "schedule": "0 8 * * *"
-    }
   ]
 }

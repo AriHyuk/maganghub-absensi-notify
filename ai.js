@@ -114,7 +114,7 @@ export async function generateJournalDraft(rawInput) {
 }
 
 /**
- * Generate kata-kata motivasi pagi jam 05:00 WIB + countdown gajian
+ * Generate sapaan dan semangat pagi jam 08:00 WIB + countdown gajian
  */
 export async function generateMorningMotivation(daysUntilGajian = 2, targetDateFormatted = '20 Oktober 2026') {
   const countdownText = daysUntilGajian === 0
@@ -123,7 +123,7 @@ export async function generateMorningMotivation(daysUntilGajian = 2, targetDateF
 
   const prompt = `
 Kamu adalah asisten pribadi yang ramah, asik, dan suportif untuk seorang anak magang di MagangHub Kemnaker.
-Tugasmu: Buatkan sapaan selamat pagi jam 05:00 WIB yang segar, ceria, sedikit humor relate khas anak magang/korporat santai (jangan toxic positivity, tapi bikin melek dan semangat).
+Tugasmu: Buatkan ucapan selamat pagi jam 08:00 WIB yang segar, ceria, menyemangati, dan sedikit humor relate khas anak magang/korporat santai (jangan toxic positivity).
 Sertakan info bahwa pembukaan pengajuan uang saku (gajian) ${countdownText}.
 
 Format yang diinginkan:
