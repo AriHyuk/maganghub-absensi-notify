@@ -37,6 +37,13 @@ function getCurrentHourWIB() {
   return parseInt(formatter.format(new Date()), 10);
 }
 
+function getCurrentMinuteWIB() {
+  return Number(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Jakarta',
+    minute: 'numeric',
+  }).format(new Date()));
+}
+
 function isWeekdayWIB() {
   const dateStr = new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' });
   const day = new Date(dateStr).getDay();
@@ -115,15 +122,16 @@ async function refreshAccessToken(currentCookie) {
 async function checkStatus(date) {
   const targetDate = date || getTodayWIB();
   const currentHour = getCurrentHourWIB();
+  const currentMinute = getCurrentMinuteWIB();
   const timeStr = new Date().toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' });
   console.log(`[${timeStr} WIB] 🔍 Mengecek status absensi untuk tanggal: ${targetDate}...`);
 
   const state = loadState();
   const gajianInfo = getGajianCycleInfo();
 
-  // Kirim satu kali pada pukul 08.00–08.59 WIB.
-  if (currentHour === 8 && state.lastMorningAlarmDate !== targetDate) {
-    console.log('🌅 Jam 08:xx WIB terdeteksi! Mengirim salam pagi...');
+  // Kirim satu kali mulai 07.30 sampai 08.59 WIB.
+  if ((currentHour === 8 || (currentHour === 7 && currentMinute >= 30)) && state.lastMorningAlarmDate !== targetDate) {
+    console.log('🌅 Waktu salam pagi 07.30 WIB tiba!');
     const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
     const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
     await sendTelegramNotification(motivationMessage, CHAT_ID);
