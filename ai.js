@@ -114,49 +114,16 @@ export async function generateJournalDraft(rawInput) {
 }
 
 /**
- * Generate sapaan dan semangat pagi jam 07:30 WIB + countdown gajian
+ * Sapaan pagi personal tanpa pengingat absen masuk.
  */
 export async function generateMorningMotivation(daysUntilGajian = 2, targetDateFormatted = '20 Oktober 2026') {
-  const countdownText = daysUntilGajian === 0
-    ? `hari ini mulai pukul 16:00 WIB (${targetDateFormatted})`
-    : `sisa ${daysUntilGajian} hari lagi (${targetDateFormatted})`;
-
-  const prompt = `
-Kamu adalah asisten pribadi yang ramah, asik, dan suportif untuk seorang anak magang di MagangHub Kemnaker.
-Tugasmu: Buatkan ucapan selamat pagi jam 07:30 WIB yang segar, ceria, menyemangati, dan sedikit humor relate khas anak magang/korporat santai (jangan toxic positivity).
-Sertakan info bahwa pembukaan pengajuan uang saku (gajian) ${countdownText}.
-
-Format yang diinginkan:
-🌅 Sapaan pembuka semangat pagi
-💡 Quote motivasi magang/kerja hari ini (singkat & ngena)
-💸 Countdown gajian (${countdownText}) & pengingat absen masuk
-
-Output markdown bersih, pakai emoji yang ceria.
-`;
-
-  try {
-    if (GEMINI_API_KEY) {
-      const res = await callGemini(prompt);
-      if (res) return res;
-    }
-    if (OPENROUTER_API_KEY) {
-      const res = await callOpenRouter(prompt);
-      if (res) return res;
-    }
-  } catch (err) {
-    console.warn('⚠️ Gagal generate quote pagi, gunakan template fallback:', err.message);
-  }
-
-  // Template fallback ceria
-  const fallbackCountdown = daysUntilGajian === 0
-    ? `🚨 <b>Hari ini dibuka!</b> Jendela pengajuan uang saku dibuka pukul 16:00 WIB nanti (${targetDateFormatted})!`
-    : `⏳ <b>H-${daysUntilGajian}</b> menuju pembukaan pengajuan uang saku (${targetDateFormatted})!`;
+  const countdown = daysUntilGajian === 0
+    ? `Hari ini pukul 16.00 WIB (${targetDateFormatted}).`
+    : `H-${daysUntilGajian} menuju pembukaan pengajuan (${targetDateFormatted}).`;
 
   return (
-    `🌅 <b>Selamat Pagi Bro! Semangat Menyambut Hari Baru!</b>\n\n` +
-    `💡 <i>"Kerja keraslah hari ini sampai mentor lo bilang: 'Udah dek, absennya udah saya approve semua, kamu pulang aja'."</i>\n\n` +
-    `💸 <b>Info Uang Saku:</b>\n` +
-    `${fallbackCountdown}\n\n` +
-    `Jangan lupa nanti clock-in dan catat progres kerjaan lo ya. Let's get that bread! 🍞🚀`
+    `🌅 <b>Selamat pagi! Semangat ya hari ini.</b>\n\n` +
+    `Pelan-pelan aja, kerjakan satu per satu. Kalau capek, jangan lupa istirahat ☕✨\n\n` +
+    `💸 <b>Info uang saku:</b> ${countdown}`
   );
 }
