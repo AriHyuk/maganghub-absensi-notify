@@ -1,6 +1,12 @@
-# 🤖 MagangHub Absensi, Jurnal & Uang Saku Notification Bot
+# Notify Absensi MagangHub
 
-Bot cerdas serba otomatis untuk memantau status persetujuan (*approval*) jurnal & absensi harian pada portal **MagangHub Kemnaker** (`monev.maganghub.kemnaker.go.id`), dilengkapi **Tracking Kesiapan Uang Saku / Gaji**, **Self-Healing Auto-Refresh Sesi**, **Alarm Semangat Pagi Jam 5**, **Pengingat Jam 3 Sore**, **AI Jurnal Generator**, dan dukungan **Vercel Serverless Webhook 24/7**.
+Bot Telegram pribadi di server lab. Node menerima pesan dengan polling dan membaca status absensi dari MagangHub. Pukul 07.30 WIB bot mengirim salam pagi. Pada hari kerja pukul 15.00 sampai sebelum 18.00 WIB, bot mengingatkan setiap 30 menit selama portal masih menunjukkan absensi hari ini kosong.
+
+**Balasan cepat:** “udah absen”, “ingetin 30 menit lagi”, atau “cek absenku”. Konfirmasi pribadi menghentikan reminder hari itu. Perintah cek selalu membaca portal. Status harian tersimpan di `.reminders.json` di direktori kerja persisten.
+
+Untuk chat bebas, arahkan `HERMES_API_URL` dan `HERMES_API_KEY` ke API server Hermes di jaringan privat. Node memeriksa jawaban Hermes dan meminta konfirmasi tombol untuk perubahan status hasil interpretasi AI. Perintah dan tombol tetap tersedia ketika model sedang offline.
+
+Jalankan `npm test` untuk pengujian offline. Jalankan satu proses `npm start` di server. Jadwal GitHub Actions dinonaktifkan dan penerimaan update Telegram melalui HTTP sudah dipensiunkan.
 
 ---
 
@@ -18,14 +24,14 @@ Bot cerdas serba otomatis untuk memantau status persetujuan (*approval*) jurnal 
    - Sistem membaca sesi secara dinamis dari **Vercel KV / Upstash Redis** $\rightarrow$ `.state.json` $\rightarrow$ `.env`.
    - **Auto-Refresh Otomatis**: Jika token expired saat bot berjalan (HTTP 401/403), bot otomatis mencoba refresh token baru di latar belakang tanpa mengganggu jalannya bot.
 
-4. **🌅 Alarm Semangat Pagi (Jam 05:00 WIB)**:
-   - Setiap pagi pukul 05:00 WIB, bot menyapa dengan kata motivasi ceria & jenaka dari AI plus hitung mundur menuju tanggal pembukaan klaim uang saku.
+4. **🌅 Salam pagi (07.30 WIB)**:
+   - Pukul 07.30 WIB saat server aktif, bot menyapa dengan kata motivasi ceria & jenaka dari AI plus hitung mundur menuju tanggal pembukaan klaim uang saku.
 
 5. **⏰ Reminder Jam 15:00 WIB (Jam 3 Sore)**:
    - Setiap hari kerja (Senin-Jumat) pukul 15:00 WIB, bot otomatis memeriksa apakah kamu sudah mengisi jurnal/absensi hari ini.
    - Disertai tautan langsung ke portal dan tombol praktis agar tidak terlewat sebelum jam kerja usai.
 
-6. **✍️ AI Jurnal Generator (Interaktif 24/7 di Vercel)**:
+6. **✍️ AI Jurnal Generator**:
    - Chat langsung ke bot Telegram: `<b>/draft <aktivitas kasar kamu></b>`
    - Draf otomatis disusun dalam 3 format baku portal Kemnaker:
      1. **Uraian Aktivitas**
@@ -93,9 +99,9 @@ Atau copas langsung tokennya (jika diawali `eyJ...`), bot akan otomatis mendetek
 
 ---
 
-## ☁️ Deploy ke Vercel (Bot 24/7 Standby di Cloud)
+## ☁️ Arsip konfigurasi Vercel sebelum migrasi ke lab
 
-Dengan Vercel Serverless Webhook, bot Telegram kamu standby 24 jam di cloud dan merespons pesan secara instan tanpa perlu komputer menyala.
+Konfigurasi di bawah ini adalah catatan rilis lama. Server lab menggunakan polling.
 
 ### 1. Hubungkan ke Vercel
 1. Buka [Vercel Dashboard](https://vercel.com) > Import repo GitHub kamu.

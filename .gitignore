@@ -29,3 +29,5 @@ Thumbs.db
 # Debug artifacts
 auto-login-error.png
 login_page.html
+.reminders.json
+.reminders.json.tmp

@@ -1,22 +1,15 @@
+import { readAttendance, describeAttendance, todayWIB } from '../attendance.js';
+import { handleReminderMessage } from '../reminderChat.js';
+import { isAuthorizedTelegramMessage } from '../telegramAuth.js';
 import axios from 'axios';
 import { generateJournalDraft } from '../ai.js';
 import { getMonthlyRekap, calculateInternshipProgress } from '../rekap.js';
 import { getGajianReadiness } from '../gajian.js';
-import { getSession, saveSession } from '../sessionStore.js';
+import { getSession, saveSession, refreshAccessToken } from '../sessionStore.js';
 
 const TELEGRAM_TOKEN = process.env.TG_TOKEN;
 const ALLOWED_CHAT_ID = process.env.TG_CHAT_ID;
-const PARTICIPANT_ID = process.env.PARTICIPANT_ID;
 
-function getTodayWIB() {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  return formatter.format(new Date());
-}
 
 async function sendTelegram(chatId, text, replyMarkup = null) {
   const tgUrl = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`;
@@ -26,134 +19,6 @@ async function sendTelegram(chatId, text, replyMarkup = null) {
     parse_mode: 'HTML',
     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   });
-}
-
-/**
- * Mencoba merefresh token menggunakan monev_refresh_token yang ada di Cookie
- */
-async function refreshAccessToken(currentCookie) {
-  if (!currentCookie) return null;
-  console.log('🔄 Mencoba auto-refresh access token ke MagangHub...');
-  try {
-    const res = await axios.post(
-      'https://monev-api.maganghub.kemnaker.go.id/api/v1/auth/refresh',
-      null,
-      {
-        headers: {
-          Cookie: currentCookie,
-          Origin: 'https://monev.maganghub.kemnaker.go.id',
-          Referer: 'https://monev.maganghub.kemnaker.go.id/',
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36',
-          'x-frontend-build-id': '5554ff014eccd220f80524df263ae513d8ce1e25-production',
-        },
-        timeout: 10000,
-      }
-    );
-
-    const newToken = res.data?.access_token || res.data?.token || res.data?.data?.token;
-    if (newToken) {
-      console.log('✅ Auto-refresh token BERHASIL!');
-      let newCookie = currentCookie;
-      const setCookies = res.headers['set-cookie'];
-      if (setCookies && setCookies.length > 0) {
-        newCookie = setCookies.map((c) => c.split(';')[0]).join('; ');
-      }
-
-      await saveSession({ token: newToken, cookie: newCookie });
-      return { token: newToken, cookie: newCookie };
-    }
-  } catch (err) {
-    console.error('⚠️ Auto-refresh gagal:', err.response?.data || err.message);
-  }
-  return null;
-}
-
-async function fetchAttendanceData(token, cookie) {
-  const today = getTodayWIB();
-  const [year, month, day] = today.split('-').map(Number);
-  const startDateObj = new Date(Date.UTC(year, month - 1, day - 7));
-  const startDate = startDateObj.toISOString().split('T')[0];
-
-  const bearerHeader = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
-  const url = `https://monev-api.maganghub.kemnaker.go.id/api/v1/attendances?participant_id=${PARTICIPANT_ID}&start_date=${startDate}&end_date=${today}`;
-
-  return await axios.get(url, {
-    headers: {
-      Authorization: bearerHeader,
-      ...(cookie ? { Cookie: cookie } : {}),
-      Origin: 'https://monev.maganghub.kemnaker.go.id',
-      Referer: 'https://monev.maganghub.kemnaker.go.id/',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    },
-    timeout: 10000,
-  });
-}
-
-async function getMagangStatus() {
-  const today = getTodayWIB();
-  const session = await getSession();
-  let token = session.token;
-  let cookie = session.cookie;
-
-  if (!token) {
-    return (
-      '⚠️ <b>Token Belum Dikonfigurasi:</b>\n' +
-      'Kirimkan tokenmu langsung ke chat ini dengan format:\n' +
-      '<code>/token &lt;token_jwt_kamu&gt;</code>\n' +
-      'Ketik <code>/sync</code> untuk panduan memperbarui sesi.'
-    );
-  }
-
-  try {
-    let res;
-    try {
-      res = await fetchAttendanceData(token, cookie);
-    } catch (firstErr) {
-      if (firstErr.response?.status === 401 || firstErr.response?.status === 403) {
-        console.log('⚠️ Token expired (401), mencoba auto-refresh...');
-        const refreshed = await refreshAccessToken(cookie);
-        if (refreshed) {
-          token = refreshed.token;
-          cookie = refreshed.cookie;
-          res = await fetchAttendanceData(token, cookie);
-        } else {
-          throw firstErr;
-        }
-      } else {
-        throw firstErr;
-      }
-    }
-
-    const items = res.data?.data || [];
-    const todayRecord = items.find((i) => i.date === today);
-
-    if (!todayRecord) {
-      const day = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' })).getDay();
-      if (day === 0 || day === 6) {
-        return `📅 <b>Tanggal:</b> <code>${today}</code>\n🏖️ <i>Hari ini libur weekend bosku, selamat menikmati hari santai! (Tidak ada kewajiban absen)</i>`;
-      }
-      return `📅 <b>Tanggal:</b> <code>${today}</code>\n⚠️ <i>Belum ada catatan absensi/jurnal hari ini (Belum clock-in).</i>`;
-    }
-
-    const reviewTime = todayRecord.reviewed_at
-      ? new Date(todayRecord.reviewed_at).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB'
-      : '-';
-
-    return (
-      `📅 <b>Tanggal:</b> <code>${today}</code>\n` +
-      `📌 <b>Kehadiran:</b> ${todayRecord.status}\n` +
-      `⭐ <b>Approval:</b> <b>${todayRecord.approval_status}</b>\n` +
-      `⏰ <b>Waktu Review:</b> ${reviewTime}`
-    );
-  } catch (err) {
-    if (err.response?.status === 401 || err.response?.status === 403) {
-      return (
-        '❌ <b>Sesi MagangHub Kedaluwarsa (401 Unauthorized):</b>\n\n' +
-        'Kirim token baru dengan <code>/token &lt;token&gt;</code> di chat pribadi ini.'
-      );
-    }
-    return `❌ <b>Gagal cek status:</b> ${err.message}`;
-  }
 }
 
 async function handleRekap() {
@@ -240,7 +105,12 @@ function formatDraftForTelegram(raw) {
   );
 }
 
-export default async function handler(req, res) {
+export default function handler(req, res) {
+  if (req.method === 'POST') return res.status(410).json({ error: 'Bot uses private polling on the lab server.' });
+  return handleTelegramUpdate(req, res);
+}
+
+export async function handleTelegramUpdate(req, res) {
   if (req.method === 'GET') {
     return res.status(200).json({ status: 'ok', service: 'MagangHub Bot Vercel Webhook' });
   }
@@ -256,7 +126,8 @@ export default async function handler(req, res) {
   const text = (isCallback ? update.callback_query.data : message?.text)?.trim();
   const callbackQueryId = update?.callback_query?.id;
 
-  if (!text) {
+  const sender = isCallback ? { chat: message?.chat, from: update.callback_query.from } : message;
+  if (!text || !isAuthorizedTelegramMessage(sender, ALLOWED_CHAT_ID)) {
     return res.status(200).json({ ok: true });
   }
 
@@ -267,12 +138,6 @@ export default async function handler(req, res) {
         callback_query_id: callbackQueryId,
       });
     } catch (_) {}
-  }
-
-  // Proteksi keamanan: hanya tanggapi owner bot
-  if (ALLOWED_CHAT_ID && String(senderChatId) !== String(ALLOWED_CHAT_ID)) {
-    await sendTelegram(senderChatId, '⛔ Maaf, bot ini diset khusus untuk pemiliknya.');
-    return res.status(200).json({ ok: true });
   }
 
   try {
@@ -304,7 +169,8 @@ export default async function handler(req, res) {
       );
     } else if (text.startsWith('/status')) {
       await sendTelegram(senderChatId, '🔍 <i>Sedang mengambil data absensi terbaru dari MagangHub...</i>');
-      const statusText = await getMagangStatus();
+      const date = todayWIB();
+      const statusText = describeAttendance(await readAttendance(date), date);
       const statusButtons = {
         inline_keyboard: [
           [
@@ -397,14 +263,14 @@ export default async function handler(req, res) {
         };
         await sendTelegram(senderChatId, formattedDraft, draftButtons);
       }
-    } else {
+    } else if (!await handleReminderMessage({ text, callback: isCallback, message, send: (body, buttons) => sendTelegram(senderChatId, body, buttons) })) {
       await sendTelegram(
         senderChatId,
-        'Perintah tidak dikenali. Ketik <code>/status</code>, <code>/rekap</code>, <code>/gajian</code>, <code>/token [jwt]</code>, atau <code>/draft [kegiatan]</code>.'
+        'Coba “cek absenku”, “udah absen”, atau “ingetin 30 menit lagi”. Ketik <code>/status</code>, <code>/rekap</code>, <code>/gajian</code>, <code>/token [jwt]</code>, atau <code>/draft [kegiatan]</code>.'
       );
     }
   } catch (error) {
-    console.error('Error handling webhook:', error);
+    console.error('Gagal memproses pesan Telegram:', error.response?.status || error.name);
     try {
       await sendTelegram(senderChatId, `❌ Terjadi kesalahan pada server bot: ${error.message}`);
     } catch (_) {}

@@ -1,15 +1,7 @@
 name: Check MagangHub Absensi & Gajian Status
 
 on:
-  schedule:
-    # 1. Alarm pagi jam 05:00 WIB (22:00 UTC) setiap hari untuk salam pagi & motivasi gajian
-    - cron: '0 22 * * *'
-
-    # 2. Trigger berkala jam kerja: Senin - Jumat, tiap 30 menit (08:00 - 18:00 WIB = 01:00 - 11:00 UTC)
-    # Termasuk pengingat jam 15:00 WIB (08:00 UTC) untuk laporan harian
-    - cron: '*/30 1-11 * * 1-5'
-
-  # Izinkan trigger manual dari tab 'Actions' di GitHub
+  # The lab daemon owns scheduled checks.
   workflow_dispatch:
 
 jobs:
