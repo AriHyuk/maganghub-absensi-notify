@@ -28,15 +28,17 @@ Output HANYA teks jurnal dalam format markdown bersih tanpa kata pembuka/penutup
 /**
  * Panggil AI via Google Gemini API
  */
-async function callGemini(promptText) {
-  if (!GEMINI_API_KEY) return null;
+async function callGemini(promptText, { temperature = 0.7, maxOutputTokens = 2048 } = {}) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || GEMINI_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.GEMINI_MODEL?.trim() || GEMINI_MODEL;
   const res = await axios.post(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
     {
       contents: [{ parts: [{ text: promptText }] }],
       generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: 2048,
+        temperature,
+        maxOutputTokens,
       },
     },
     { timeout: 15000 }
@@ -47,19 +49,21 @@ async function callGemini(promptText) {
 /**
  * Panggil AI via OpenRouter API
  */
-async function callOpenRouter(promptText) {
-  if (!OPENROUTER_API_KEY) return null;
+async function callOpenRouter(promptText, { temperature = 0.7, maxOutputTokens = 1000 } = {}) {
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim() || OPENROUTER_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.OPENROUTER_MODEL?.trim() || OPENROUTER_MODEL;
   const res = await axios.post(
     'https://openrouter.ai/api/v1/chat/completions',
     {
-      model: OPENROUTER_MODEL,
+      model,
       messages: [{ role: 'user', content: promptText }],
-      temperature: 0.7,
-      max_tokens: 1000,
+      temperature,
+      max_tokens: maxOutputTokens,
     },
     {
       headers: {
-        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+        Authorization: `Bearer ${apiKey}`,
         'HTTP-Referer': 'https://github.com/AriHyuk/maganghub-absensi-notify',
         'X-Title': 'MagangHub Absensi Bot',
       },
@@ -67,6 +71,28 @@ async function callOpenRouter(promptText) {
     }
   );
   return res.data?.choices?.[0]?.message?.content?.trim();
+}
+
+export async function generateTextWithAI(promptText, options = {}) {
+  if (process.env.GEMINI_API_KEY?.trim() || GEMINI_API_KEY) {
+    try {
+      const result = await callGemini(promptText, options);
+      if (result) return result;
+    } catch (err) {
+      console.warn('⚠️ Gemini API error, mencoba alternatif:', err.response?.data?.error?.message || err.message);
+    }
+  }
+
+  if (process.env.OPENROUTER_API_KEY?.trim() || OPENROUTER_API_KEY) {
+    try {
+      const result = await callOpenRouter(promptText, options);
+      if (result) return result;
+    } catch (err) {
+      console.warn('⚠️ OpenRouter error / limit:', err.response?.data?.error?.message || err.message);
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -78,26 +104,9 @@ export async function generateJournalDraft(rawInput) {
   }
 
   const fullPrompt = `${SYSTEM_PROMPT}\n\nCatatan Kasar Pengguna:\n"${rawInput}"`;
-
-  if (GEMINI_API_KEY) {
-    try {
-      console.log(`🤖 Menghasilkan draf resmi Kemnaker via Gemini (${GEMINI_MODEL})...`);
-      const result = await callGemini(fullPrompt);
-      if (result) return result;
-    } catch (err) {
-      console.warn('⚠️ Gemini API error, mencoba alternatif:', err.response?.data?.error?.message || err.message);
-    }
-  }
-
-  if (OPENROUTER_API_KEY) {
-    try {
-      console.log(`🤖 Menghasilkan draf via OpenRouter (${OPENROUTER_MODEL})...`);
-      const result = await callOpenRouter(fullPrompt);
-      if (result) return result;
-    } catch (err) {
-      console.warn('⚠️ OpenRouter error / limit:', err.response?.data?.error?.message || err.message);
-    }
-  }
+  console.log('🤖 Menghasilkan draf resmi Kemnaker...');
+  const aiResult = await generateTextWithAI(fullPrompt);
+  if (aiResult) return aiResult;
 
   // Fallback
   const capitalized = rawInput.charAt(0).toUpperCase() + rawInput.slice(1);

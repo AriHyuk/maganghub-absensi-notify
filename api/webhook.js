@@ -2,21 +2,23 @@ import { readAttendance, describeAttendance, todayWIB, verifyAccessToken } from 
 import { handleReminderMessage, hermesReply } from '../reminderChat.js';
 import { isAuthorizedTelegramMessage } from '../telegramAuth.js';
 import axios from 'axios';
-import { generateJournalDraft } from '../ai.js';
+import { generateJournalDraft, generateMorningMotivation } from '../ai.js';
 import { getMonthlyRekap, calculateInternshipProgress } from '../rekap.js';
-import { getGajianReadiness } from '../gajian.js';
+import { getGajianReadiness, getGajianCycleInfo, calculateDaysRemaining } from '../gajian.js';
+import { buildMorningDigest } from '../morningDigest.js';
 import { getSession, saveSession, refreshAccessToken, getRefreshStatus } from '../sessionStore.js';
 
 const TELEGRAM_TOKEN = process.env.TG_TOKEN;
 const ALLOWED_CHAT_ID = process.env.TG_CHAT_ID;
 
 
-async function sendTelegram(chatId, text, replyMarkup = null) {
+async function sendTelegram(chatId, text, replyMarkup = null, { disableWebPagePreview = false } = {}) {
   const tgUrl = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`;
   await axios.post(tgUrl, {
     chat_id: chatId,
     text,
     parse_mode: 'HTML',
+    ...(disableWebPagePreview ? { disable_web_page_preview: true } : {}),
     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   });
 }
@@ -162,6 +164,9 @@ export async function handleTelegramUpdate(req, res) {
         `• <code>/rekap</code> - Dashboard statistik bulanan, progress bar & countdown\n` +
         `• <code>/gajian</code> - Tracking kesiapan pengajuan uang saku & blocker mentor\n` +
         `• <code>/draft [kegiatan]</code> - Generate narasi jurnal formal (3 kolom siap copas)\n` +
+        `• <code>/pagi</code> - Briefing pagi (salam, berita Tech/AI &amp; Finance, plus loker)\n` +
+        `• <code>/berita</code> - Ringkasan berita Tech, AI &amp; Finance terbaru\n` +
+        `• <code>/loker</code> - Info loker IT (BE, FE, Fullstack, DevOps, Engineer, Architect)\n` +
         `• <code>/token [token]</code> - Update token sesi MagangHub langsung dari chat\n` +
         `• <code>/sync</code> - Panduan memperbarui sesi\n` +
         `• <code>/help</code> - Panduan bantuan`,
@@ -302,6 +307,36 @@ export async function handleTelegramUpdate(req, res) {
         };
         await sendTelegram(senderChatId, formattedDraft, draftButtons);
       }
+    } else if (text.startsWith('/pagi')) {
+      await sendTelegram(senderChatId, '🌅 <i>Menyusun briefing pagi (berita Tech/AI, Finance &amp; loker)...</i>');
+      const gajianInfo = getGajianCycleInfo();
+      const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
+      const greeting = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
+      const digest = await buildMorningDigest();
+      await sendTelegram(
+        senderChatId,
+        digest ? `${greeting}\n\n${digest}` : greeting,
+        null,
+        { disableWebPagePreview: true }
+      );
+    } else if (text.startsWith('/berita')) {
+      await sendTelegram(senderChatId, '📰 <i>Mengambil berita Tech, AI &amp; Finance terbaru...</i>');
+      const digest = await buildMorningDigest({ includeNews: true, includeJobs: false, newsLimit: 6 });
+      await sendTelegram(
+        senderChatId,
+        digest || '⚠️ Berita belum bisa diambil dari feed saat ini. Coba lagi nanti.',
+        null,
+        { disableWebPagePreview: true }
+      );
+    } else if (text.startsWith('/loker')) {
+      await sendTelegram(senderChatId, '💼 <i>Mencari info loker IT terbaru (BE, FE, Fullstack, DevOps, Engineer, Architect)...</i>');
+      const digest = await buildMorningDigest({ includeNews: false, includeJobs: true, jobLimit: 6 });
+      await sendTelegram(
+        senderChatId,
+        digest || '⚠️ Info loker belum bisa diambil saat ini. Coba lagi nanti.',
+        null,
+        { disableWebPagePreview: true }
+      );
     } else if (!await handleReminderMessage({ text, callback: isCallback, message, send: (body, buttons) => sendTelegram(senderChatId, body, buttons) })) {
       const reply = !isCallback && !text.startsWith('/') ? await hermesReply(text) : null;
       await sendTelegram(

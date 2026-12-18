@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
 import { generateMorningMotivation } from './ai.js';
+import { buildMorningDigest } from './morningDigest.js';
 import { calculateDaysRemaining, getGajianCycleInfo } from './gajian.js';
 import { readAttendance, todayWIB } from './attendance.js';
 import { processReminder } from './reminders.js';
@@ -57,12 +58,13 @@ function saveState(state) {
   }
 }
 
-async function sendTelegramNotification(text, targetChatId = CHAT_ID, replyMarkup = null) {
+async function sendTelegramNotification(text, targetChatId = CHAT_ID, replyMarkup = null, { disableWebPagePreview = false } = {}) {
   const tgUrl = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`;
   await axios.post(tgUrl, {
     chat_id: targetChatId,
     text,
     parse_mode: 'HTML',
+    ...(disableWebPagePreview ? { disable_web_page_preview: true } : {}),
     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   });
 }
@@ -103,7 +105,14 @@ async function checkStatus(date) {
     console.log('🌅 Waktu salam pagi 07.30 WIB tiba!');
     const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
     const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
-    await sendTelegramNotification(motivationMessage, CHAT_ID);
+    let digest = '';
+    try {
+      digest = await buildMorningDigest();
+    } catch (err) {
+      console.warn('⚠️ Gagal menyusun digest pagi:', err.message);
+    }
+    const fullMorning = digest ? `${motivationMessage}\n\n${digest}` : motivationMessage;
+    await sendTelegramNotification(fullMorning, CHAT_ID, null, { disableWebPagePreview: true });
     state.lastMorningAlarmDate = targetDate;
     saveState(state);
   }
