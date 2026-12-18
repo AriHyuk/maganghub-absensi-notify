@@ -32,14 +32,14 @@ function isolatedDay(fn) {
   };
 }
 
-test('workday, 30-minute follow-ups, persisted snooze, confirmation and stale buttons', isolatedDay(async () => {
+test('workday, 5-minute follow-ups, 30-minute persisted snooze, confirmation and stale buttons', isolatedDay(async () => {
   const messages = [];
   const send = async (...args) => messages.push(args);
-  for (const time of ['14:59','15:00','15:01','15:30']) await processReminder(date,missing,send,at(time));
+  for (const time of ['14:59','15:00','15:04','15:05']) await processReminder(date,missing,send,at(time));
   assert.equal(messages.length,2);
-  reminderAction('later',date,at('15:35'));
-  await processReminder(date,missing,send,at('16:04'));
-  await processReminder(date,missing,send,at('16:05'));
+  reminderAction('later',date,at('15:06'));
+  await processReminder(date,missing,send,at('15:35'));
+  await processReminder(date,missing,send,at('15:36'));
   assert.equal(messages.length,3);
   assert.equal(messages[0][1].inline_keyboard[0][0].callback_data,'rem:done:'+date);
   reminderAction('done','2026-12-08',at('16:06'));
@@ -131,14 +131,23 @@ test('hermesReply answers free-form plain chat and ignores provider error banner
   }
 });
 
-test('the Telegram handler respects callback dates and delayed replies', isolatedDay(async () => {
+test('the Telegram handler respects callback dates, delayed replies, and checks portal on done', isolatedDay(async () => {
   const replies=[];
-  const base={now:at('15:00'),send:async msg=>replies.push(msg)};
+  let portal = missing;
+  const base={now:at('15:00'),send:async msg=>replies.push(msg),checkPortal:async ()=>portal};
   await handleReminderMessage({...base,callback:true,text:'rem:done:2026-12-08'});
   await handleReminderMessage({...base,text:'udah absen',message:{date:Date.parse('2026-12-08T15:00:00+07:00')/1000}});
   assert.ok(!dayState(date).confirmed);
+
   await handleReminderMessage({...base,callback:true,text:'rem:done:'+date});
   assert.ok(dayState(date).confirmed);
+  assert.ok(!dayState(date).portalDone);
+  assert.match(replies[2], /belum muncul/);
+
+  portal = { kind: 'record', status: 'PRESENT', approval: 'SUBMITTED', createdAt: '2026-12-09T08:00:00Z' };
+  await handleReminderMessage({...base,callback:true,text:'rem:done:'+date});
+  assert.ok(dayState(date).portalDone);
+  assert.match(replies[3], /sudah tercatat di portal/);
 }));
 
 test('normalizeJwt and verifyAccessToken reject non-JWT strings and verify against portal', async t => {

@@ -87,11 +87,13 @@ export async function hermesReply(text) {
   return reply ? reply.slice(0, 3500) : null;
 }
 
-export async function handleReminderMessage({ text, callback, message, now = new Date(), send }) {
+export async function handleReminderMessage({ text, callback, message, now = new Date(), send, checkPortal = readAttendance }) {
   const date = todayWIB(now);
   const button = callback && /^rem:(done|later):(\d{4}-\d{2}-\d{2})$/.exec(text);
   if (button) {
-    await send(reminderAction(button[1], button[2], now));
+    const [, action, targetDate] = button;
+    const portalResult = action === 'done' && targetDate === date ? await checkPortal(date) : undefined;
+    await send(reminderAction(action, targetDate, now, { portalResult }));
     return true;
   }
   if (callback || text.startsWith('/')) return false;
@@ -99,7 +101,7 @@ export async function handleReminderMessage({ text, callback, message, now = new
   const intent = local || await hermesIntent(text);
   if (!intent) return false;
   if (intent === 'check') {
-    const result = await readAttendance(date);
+    const result = await checkPortal(date);
     const note = dayState(date).confirmed ? '\nKamu sudah mengonfirmasi sendiri hari ini.' : '';
     await send(describeAttendance(result, date) + note);
   } else {
@@ -107,7 +109,8 @@ export async function handleReminderMessage({ text, callback, message, now = new
     if (sent && todayWIB(new Date(sent * 1000)) !== date) {
       await send('Pesan itu untuk hari lain. Ketik /status untuk hari ini.');
     } else if (local) {
-      await send(reminderAction(intent, date, now));
+      const portalResult = intent === 'done' ? await checkPortal(date) : undefined;
+      await send(reminderAction(intent, date, now, { portalResult }));
     } else {
       const buttons = reminderButtons(date).inline_keyboard[0];
       await send(intent === 'done' ? 'Aku tangkap kamu sudah absen. Hentikan reminder hari ini?' : 'Mau aku cek lagi dalam 30 menit?', {

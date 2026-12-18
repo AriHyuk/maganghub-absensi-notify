@@ -1,8 +1,8 @@
 # Notify Absensi MagangHub
 
-Bot Telegram pribadi di server lab. Node menerima pesan dengan polling dan membaca status absensi dari MagangHub. Pukul 07.30 WIB bot mengirim salam pagi. Pada hari kerja pukul 15.00 sampai sebelum 18.00 WIB, bot mengingatkan setiap 30 menit selama portal masih menunjukkan absensi hari ini kosong.
+Bot Telegram pribadi di server lab. Node menerima pesan dengan polling dan membaca status absensi dari MagangHub. Pukul 07.30 WIB bot mengirim salam pagi. Pada hari kerja pukul 15.00 sampai sebelum 18.00 WIB, bot mengingatkan setiap 5 menit selama portal masih menunjukkan absensi hari ini kosong (dengan opsi tunda 30 menit).
 
-**Balasan cepat:** “udah absen”, “ingetin 30 menit lagi”, atau “cek absenku”. Konfirmasi pribadi menghentikan reminder hari itu. Perintah cek selalu membaca portal. Status harian tersimpan di `.reminders.json` di direktori kerja persisten.
+**Balasan cepat:** “udah absen”, “ingetin 30 menit lagi”, atau “cek absenku”. Memilih “Udah absen” sekaligus mengecek portal untuk memverifikasi pencatatan dan menghentikan reminder hari itu. Perintah cek selalu membaca portal. Status harian tersimpan di `.reminders.json` di direktori kerja persisten.
 
 Untuk chat bebas, arahkan `HERMES_API_URL` dan `HERMES_API_KEY` ke API server Hermes di jaringan privat. Node memeriksa jawaban Hermes dan meminta konfirmasi tombol untuk perubahan status hasil interpretasi AI. Perintah dan tombol tetap tersedia ketika model sedang offline.
 
