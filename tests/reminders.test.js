@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import axios from 'axios';
-import { attendanceResult, todayWIB, describeAttendance } from '../attendance.js';
+import { attendanceResult, todayWIB, describeAttendance, normalizeJwt, verifyAccessToken } from '../attendance.js';
 import { dayState, processReminder, reminderAction } from '../reminders.js';
-import { simpleIntent, hermesIntent, handleReminderMessage } from '../reminderChat.js';
+import { simpleIntent, hermesIntent, hermesReply, handleReminderMessage } from '../reminderChat.js';
 
 const date = '2026-12-09';
 const at = time => new Date(date + 'T' + time + ':00+07:00');
@@ -86,6 +86,51 @@ test('questions and negation never match a quick confirmation; Hermes receives b
   } finally { delete process.env.HERMES_API_KEY; }
 });
 
+test('hermesIntent normalizes boundary punctuation and handles provider errors safely', async t => {
+  const outputs = [
+    { data: { choices: [{ message: { content: ' Check. ' } }] } },
+    { data: { choices: [{ message: { content: '**done**' } }] } },
+    { data: { choices: [{ message: { content: 'OpenRouter rejected your API key' } }] } },
+    { data: { choices: [{ message: { content: 'check or done' } }] } },
+  ];
+  let idx = 0;
+  t.mock.method(axios, 'post', async () => {
+    if (idx >= outputs.length) throw new Error('ECONNREFUSED');
+    return outputs[idx++];
+  });
+  process.env.HERMES_API_KEY = 'fixture';
+  try {
+    assert.equal(await hermesIntent('cek dong'), 'check');
+    assert.equal(await hermesIntent('sudah beres'), 'done');
+    assert.equal(await hermesIntent('tes error text'), null);
+    assert.equal(await hermesIntent('ambigu'), null);
+    assert.equal(await hermesIntent('server mati'), null);
+  } finally {
+    delete process.env.HERMES_API_KEY;
+  }
+});
+
+test('hermesReply answers free-form plain chat and ignores provider error banners or secrets', async t => {
+  const outputs = [
+    { data: { choices: [{ message: { content: '  Halo! Ada yang bisa aku bantu?  ' } }] } },
+    { data: { choices: [{ message: { content: 'OpenRouter rejected your API key' } }] } },
+  ];
+  let idx = 0;
+  t.mock.method(axios, 'post', async () => {
+    if (idx >= outputs.length) throw new Error('ECONNREFUSED');
+    return outputs[idx++];
+  });
+  process.env.HERMES_API_KEY = 'fixture';
+  try {
+    assert.equal(await hermesReply('halo'), 'Halo! Ada yang bisa aku bantu?');
+    assert.equal(await hermesReply('token=secret'), null);
+    assert.equal(await hermesReply('tes banner'), null);
+    assert.equal(await hermesReply('offline'), null);
+  } finally {
+    delete process.env.HERMES_API_KEY;
+  }
+});
+
 test('the Telegram handler respects callback dates and delayed replies', isolatedDay(async () => {
   const replies=[];
   const base={now:at('15:00'),send:async msg=>replies.push(msg)};
@@ -95,3 +140,44 @@ test('the Telegram handler respects callback dates and delayed replies', isolate
   await handleReminderMessage({...base,callback:true,text:'rem:done:'+date});
   assert.ok(dayState(date).confirmed);
 }));
+
+test('normalizeJwt and verifyAccessToken reject non-JWT strings and verify against portal', async t => {
+  assert.equal(normalizeJwt('not-a-jwt-392-chars'), null);
+  assert.equal(normalizeJwt('Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig'), 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig');
+
+  const formatFail = await verifyAccessToken('opaque_cookie_string');
+  assert.deepEqual(formatFail, { valid: false, reason: 'format' });
+
+  const prevParticipant = process.env.PARTICIPANT_ID;
+  process.env.PARTICIPANT_ID = 'p-test';
+  let mode = 'ok';
+  t.mock.method(axios, 'get', async () => {
+    if (mode === '401') {
+      const err = new Error('401');
+      err.response = { status: 401, data: { message: 'Sesi tidak valid' } };
+      throw err;
+    }
+    if (mode === '502') {
+      const err = new Error('502');
+      err.response = { status: 502, data: { message: 'Upstream down' } };
+      throw err;
+    }
+    return { status: 200, data: { data: [] } };
+  });
+
+  try {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig';
+    assert.equal((await verifyAccessToken('Bearer ' + jwt)).valid, true);
+    mode = '401';
+    const rejected = await verifyAccessToken(jwt);
+    assert.equal(rejected.valid, false);
+    assert.equal(rejected.status, 401);
+    mode = '502';
+    const unknownRes = await verifyAccessToken(jwt);
+    assert.equal(unknownRes.valid, null);
+    assert.equal(unknownRes.status, 502);
+  } finally {
+    if (prevParticipant === undefined) delete process.env.PARTICIPANT_ID;
+    else process.env.PARTICIPANT_ID = prevParticipant;
+  }
+});

@@ -8,11 +8,13 @@ import { readAttendance, todayWIB } from './attendance.js';
 import { processReminder } from './reminders.js';
 import { isAuthorizedTelegramMessage } from './telegramAuth.js';
 import { handleTelegramUpdate } from './api/webhook.js';
+import { getSession, refreshAccessToken, getRefreshStatus } from './sessionStore.js';
 
 const PARTICIPANT_ID = process.env.PARTICIPANT_ID;
 const TELEGRAM_TOKEN = process.env.TG_TOKEN;
 const CHAT_ID = process.env.TG_CHAT_ID;
 const CHECK_INTERVAL = parseInt(process.env.CHECK_INTERVAL_SECONDS || '60', 10) * 1000;
+const PROACTIVE_REFRESH_INTERVAL_MS = 6 * 60 * 60_000;
 
 const STATE_FILE = path.resolve('.state.json');
 
@@ -46,8 +48,8 @@ function loadState() {
 function saveState(state) {
   try {
     const current = loadState();
-    for (const field of ['approvalDate', 'submissionAlertDate', 'lastMorningAlarmDate']) {
-      if (state[field]) current[field] = state[field];
+    for (const field of ['approvalDate', 'submissionAlertDate', 'lastMorningAlarmDate', 'tokenExpiredWarnedDate', 'lastProactiveRefreshAt']) {
+      if (state[field] !== undefined) current[field] = state[field];
     }
     fs.writeFileSync(STATE_FILE, JSON.stringify(current, null, 2), 'utf-8');
   } catch (err) {
@@ -65,6 +67,25 @@ async function sendTelegramNotification(text, targetChatId = CHAT_ID, replyMarku
   });
 }
 
+async function maybeProactiveRefresh(state) {
+  const session = await getSession();
+  if (!session.cookie) return;
+  const lastUpdated = Math.max(
+    Number(state.lastProactiveRefreshAt || 0),
+    session.updatedAt ? Date.parse(session.updatedAt) || 0 : 0
+  );
+  if (session.token && lastUpdated && Date.now() - lastUpdated < PROACTIVE_REFRESH_INTERVAL_MS) {
+    return;
+  }
+  const refreshed = await refreshAccessToken(session.cookie);
+  if (refreshed?.token) {
+    state.lastProactiveRefreshAt = Date.now();
+    state.tokenExpiredWarnedDate = '';
+    saveState(state);
+    console.log('✅ Proactive keep-alive refresh berhasil!');
+  }
+}
+
 // Cek status ke API MagangHub
 async function checkStatus(date) {
   const targetDate = date || todayWIB();
@@ -74,6 +95,7 @@ async function checkStatus(date) {
   console.log(`[${timeStr} WIB] 🔍 Mengecek status absensi untuk tanggal: ${targetDate}...`);
 
   const state = loadState();
+  await maybeProactiveRefresh(state);
   const gajianInfo = getGajianCycleInfo();
 
   // Kirim satu kali mulai 07.30 sampai 08.59 WIB.
@@ -106,6 +128,20 @@ async function checkStatus(date) {
   }
 
   const result = await readAttendance(targetDate);
+  if (result.kind === 'unknown' && result.auth) {
+    const session = await getSession();
+    const { lastError } = getRefreshStatus();
+    const needsManualLogin = !session.cookie || [401, 403].includes(lastError?.status);
+    if (needsManualLogin && state.tokenExpiredWarnedDate !== targetDate) {
+      await sendTelegramNotification(
+        '⚠️ <b>Sesi MagangHub butuh pembaruan.</b>\n\n' +
+        'Auto-refresh belum bisa memperpanjang token karena sesi/cookie sudah expired.\n' +
+        'Kirim <code>/cookie [cookie_browser]</code> (atau <code>/token [jwt]</code>) di chat ini agar auto-refresh aktif lagi.'
+      );
+      state.tokenExpiredWarnedDate = targetDate;
+      saveState(state);
+    }
+  }
   if (result.kind === 'record' && result.approval === 'APPROVED' && state.approvalDate !== targetDate && !(state.date === targetDate && state.notified)) {
     const review = result.reviewedAt ? new Date(result.reviewedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }) + ' WIB' : '-';
     await sendTelegramNotification('✅ <b>Absensi disetujui mentor!</b>\nTanggal: ' + targetDate + '\nWaktu review: ' + review);

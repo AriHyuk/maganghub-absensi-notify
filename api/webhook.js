@@ -1,11 +1,11 @@
-import { readAttendance, describeAttendance, todayWIB } from '../attendance.js';
-import { handleReminderMessage } from '../reminderChat.js';
+import { readAttendance, describeAttendance, todayWIB, verifyAccessToken } from '../attendance.js';
+import { handleReminderMessage, hermesReply } from '../reminderChat.js';
 import { isAuthorizedTelegramMessage } from '../telegramAuth.js';
 import axios from 'axios';
 import { generateJournalDraft } from '../ai.js';
 import { getMonthlyRekap, calculateInternshipProgress } from '../rekap.js';
 import { getGajianReadiness } from '../gajian.js';
-import { getSession, saveSession, refreshAccessToken } from '../sessionStore.js';
+import { getSession, saveSession, refreshAccessToken, getRefreshStatus } from '../sessionStore.js';
 
 const TELEGRAM_TOKEN = process.env.TG_TOKEN;
 const ALLOWED_CHAT_ID = process.env.TG_CHAT_ID;
@@ -224,12 +224,36 @@ export async function handleTelegramUpdate(req, res) {
           '⚠️ <b>Format salah:</b>\nKetik: <code>/token [token_jwt_kamu]</code>\n\n<i>Atau cukup copas langsung token JWT yang diawali eyJ... ke chat ini.</i>'
         );
       } else {
-        await saveSession({ token: rawToken });
-        await sendTelegram(
-          senderChatId,
-          '✅ <b>Token Berhasil Diperbarui!</b> 🎉\n\n' +
-          'Sesi MagangHub kamu sekarang aktif. Silakan tes dengan mengetik <code>/status</code> atau <code>/gajian</code>!'
-        );
+        const check = await verifyAccessToken(rawToken);
+        if (check.valid === false && check.reason === 'format') {
+          await sendTelegram(
+            senderChatId,
+            '⚠️ <b>Format token tidak valid.</b>\n' +
+            'Token harus berupa JWT 3 segmen (<code>eyJ... . ... . ...</code>) dari header <code>Authorization: Bearer ...</code>.\n\n' +
+            '<i>Jika yang kamu salin itu cookie sesi/refresh token, gunakan perintah <code>/cookie ...</code>.</i>'
+          );
+        } else if (check.valid === false) {
+          await sendTelegram(
+            senderChatId,
+            `❌ <b>Token ditolak portal MagangHub (${escapeHtml(String(check.status || 401))}).</b>\n` +
+            `${escapeHtml(check.message || 'Token sudah tidak berlaku atau kepotong.')}\n\n` +
+            'Silakan ambil token baru dari tab Network setelah login ulang di browser.'
+          );
+        } else if (check.valid === true) {
+          await saveSession({ token: check.token });
+          await sendTelegram(
+            senderChatId,
+            '✅ <b>Token Terverifikasi &amp; Aktif!</b> 🎉\n\n' +
+            'Sesi MagangHub berhasil dites ke portal. Silakan cek dengan <code>/status</code> atau <code>/gajian</code>!'
+          );
+        } else {
+          await saveSession({ token: check.token });
+          await sendTelegram(
+            senderChatId,
+            `⚠️ <b>Format JWT valid dan disimpan</b>, tapi portal belum bisa diverifikasi (${escapeHtml(String(check.status || check.message || 'network error'))}).\n\n` +
+            'Coba tes lagi dengan <code>/status</code> sebentar lagi.'
+          );
+        }
       }
     } else if (text.startsWith('/cookie')) {
       const rawCookie = text.replace(/^\/cookie\s*/i, '').trim();
@@ -237,13 +261,28 @@ export async function handleTelegramUpdate(req, res) {
         await sendTelegram(senderChatId, '⚠️ Format salah. Ketik: <code>/cookie [cookie_string]</code>');
       } else {
         await saveSession({ cookie: rawCookie });
-        await sendTelegram(senderChatId, '✅ <b>Cookie Berhasil Diperbarui!</b> 🎉');
+        const refreshed = await refreshAccessToken(rawCookie, { force: true });
+        if (refreshed?.token) {
+          await sendTelegram(
+            senderChatId,
+            '✅ <b>Cookie disimpan &amp; token berhasil di-refresh!</b> 🎉\n\n' +
+            'Sesi MagangHub sekarang aktif dan keep-alive berjalan otomatis. Tes dengan <code>/status</code>.'
+          );
+        } else {
+          const { lastError } = getRefreshStatus();
+          const detail = lastError ? ` (${escapeHtml(String(lastError.status || lastError.code || 'error'))}: ${escapeHtml(lastError.message || 'gagal')})` : '';
+          await sendTelegram(
+            senderChatId,
+            `⚠️ <b>Cookie berhasil disimpan</b>, tapi auto-refresh token langsung gagal${detail}.\n\n` +
+            'Pastikan cookie menyertakan <code>monev_refresh_token</code> atau kirim juga <code>/token [jwt]</code>.'
+          );
+        }
       }
     } else if (text.startsWith('/sync')) {
       await sendTelegram(
         senderChatId,
         `🔐 <b>Perbarui sesi MagangHub</b>\n\n` +
-        `Kirim <code>/token TOKEN_BARU</code> dan jika diperlukan <code>/cookie COOKIE_BARU</code> di chat pribadi ini. Jangan bagikan data sesi kepada orang lain.`
+        `Kirim <code>/cookie COOKIE_BARU</code> dari browser agar auto-refresh token berjalan otomatis, atau <code>/token TOKEN_BARU</code> jika butuh cepat. Jangan bagikan data sesi kepada orang lain.`
       );
     } else if (text.startsWith('/draft')) {
       const rawContent = text.replace(/^\/draft\s*/i, '').trim();
@@ -264,9 +303,10 @@ export async function handleTelegramUpdate(req, res) {
         await sendTelegram(senderChatId, formattedDraft, draftButtons);
       }
     } else if (!await handleReminderMessage({ text, callback: isCallback, message, send: (body, buttons) => sendTelegram(senderChatId, body, buttons) })) {
+      const reply = !isCallback && !text.startsWith('/') ? await hermesReply(text) : null;
       await sendTelegram(
         senderChatId,
-        'Coba “cek absenku”, “udah absen”, atau “ingetin 30 menit lagi”. Ketik <code>/status</code>, <code>/rekap</code>, <code>/gajian</code>, <code>/token [jwt]</code>, atau <code>/draft [kegiatan]</code>.'
+        reply ? escapeHtml(reply) : 'Coba “cek absenku”, “udah absen”, atau “ingetin 30 menit lagi”. Ketik <code>/status</code>, <code>/rekap</code>, <code>/gajian</code>, <code>/token [jwt]</code>, atau <code>/draft [kegiatan]</code>.'
       );
     }
   } catch (error) {

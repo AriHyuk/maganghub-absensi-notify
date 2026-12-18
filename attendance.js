@@ -22,25 +22,52 @@ export function attendanceResult(data, date, participant) {
     createdAt: record.created_at, reviewedAt: record.reviewed_at };
 }
 
-export async function readAttendance(date = todayWIB()) {
-  const participant = process.env.PARTICIPANT_ID;
-  const query = async ({ token, cookie }) => axios.get('https://monev-api.maganghub.kemnaker.go.id/api/v1/attendances', {
+async function fetchAttendancePage({ token, cookie, date, participant }) {
+  return axios.get('https://monev-api.maganghub.kemnaker.go.id/api/v1/attendances', {
     params: { participant_id: participant, start_date: date, end_date: date },
-    headers: { Authorization: token.startsWith('Bearer ') ? token : 'Bearer ' + token,
-      ...(cookie ? { Cookie: cookie } : {}), Origin: 'https://monev.maganghub.kemnaker.go.id',
-      Referer: 'https://monev.maganghub.kemnaker.go.id/' },
+    headers: {
+      Authorization: token.startsWith('Bearer ') ? token : 'Bearer ' + token,
+      ...(cookie ? { Cookie: cookie } : {}),
+      Origin: 'https://monev.maganghub.kemnaker.go.id',
+      Referer: 'https://monev.maganghub.kemnaker.go.id/',
+    },
     timeout: 15000,
   });
+}
+
+export function normalizeJwt(raw) {
+  const token = String(raw || '').trim().replace(/^Bearer\s+/i, '').trim();
+  return /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token) ? token : null;
+}
+
+export async function verifyAccessToken(rawToken, date = todayWIB()) {
+  const token = normalizeJwt(rawToken);
+  if (!token) return { valid: false, reason: 'format' };
+  const participant = process.env.PARTICIPANT_ID;
+  if (!participant) return { valid: null, token, message: 'PARTICIPANT_ID belum diset' };
+  try {
+    await fetchAttendancePage({ token, cookie: null, date, participant });
+    return { valid: true, token };
+  } catch (error) {
+    const status = error.response?.status;
+    const message = error.response?.data?.message || error.message;
+    if ([401, 403].includes(status)) return { valid: false, reason: 'auth', status, message };
+    return { valid: null, token, status, message };
+  }
+}
+
+export async function readAttendance(date = todayWIB()) {
+  const participant = process.env.PARTICIPANT_ID;
   try {
     const session = await getSession();
     if (!participant || !session.token) return { kind: 'unknown', auth: true };
     try {
-      return attendanceResult((await query(session)).data, date, participant);
+      return attendanceResult((await fetchAttendancePage({ ...session, date, participant })).data, date, participant);
     } catch (error) {
       if (![401, 403].includes(error.response?.status)) throw error;
       const renewed = await refreshAccessToken(session.cookie);
       if (!renewed) return { kind: 'unknown', auth: true };
-      return attendanceResult((await query(renewed)).data, date, participant);
+      return attendanceResult((await fetchAttendancePage({ ...renewed, date, participant })).data, date, participant);
     }
   } catch (error) {
     return { kind: 'unknown', auth: [401, 403].includes(error.response?.status) };
