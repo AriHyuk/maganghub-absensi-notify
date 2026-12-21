@@ -79,6 +79,10 @@ export function reminderAction(action, date, now = new Date(), { portalResult } 
   return canRemind({}, new Date(nextAt)) ? 'Siap. Aku cek portal lagi dalam 30 menit.' : 'Siap. Reminder berikutnya di luar jam pengingat hari ini.';
 }
 
+export function markPortalDone(date) {
+  return update(date, { confirmed: true, portalDone: true });
+}
+
 export async function processReminder(date, result, send, now = new Date()) {
   if (todayWIB(now) !== date) return;
   if (result.kind === 'record' && result.status === 'PRESENT' && ['SUBMITTED', 'APPROVED'].includes(result.approval)) {

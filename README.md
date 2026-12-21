@@ -147,6 +147,8 @@ npm run sync-local
 | **`/status`** | Mengecek status kehadiran dan status persetujuan mentor hari ini secara instan |
 | **`/gajian`** | Memeriksa kesiapan pengajuan uang saku, countdown jendela klaim, dan rincian blocker |
 | **`/rekap`** | Menampilkan dashboard statistik bulanan, progress bar magang, dan countdown sisa hari |
+| **`/absen <cerita>`** | Menyusun draf jurnal naratif bermemori (3 paragraf) + preview tombol kirim/revisi/batal ke portal MagangHub |
+| **`/memori [catatan]`** | Melihat atau menambahkan konteks project/istilah untuk penyusunan jurnal otomatis |
 | **`/draft <kegiatan>`** | Meracik catatan kerja kasar menjadi draf jurnal formal berstandar Kemnaker (3 format seksi) menggunakan AI |
 | **`/pagi`** | Mengirim briefing pagi lengkap (salam, countdown uang saku, berita Tech/AI & Finance, dan loker IT) |
 | **`/berita`** | Mengambil ringkasan berita Tech, AI & Finance terbaru |

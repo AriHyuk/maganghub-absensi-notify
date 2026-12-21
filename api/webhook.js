@@ -1,12 +1,24 @@
-import { readAttendance, describeAttendance, todayWIB, verifyAccessToken } from '../attendance.js';
+import { readAttendance, describeAttendance, todayWIB, verifyAccessToken, submitAttendanceWithDailyLog } from '../attendance.js';
 import { handleReminderMessage, hermesReply } from '../reminderChat.js';
+import { markPortalDone } from '../reminders.js';
 import { isAuthorizedTelegramMessage } from '../telegramAuth.js';
 import axios from 'axios';
-import { generateJournalDraft, generateMorningMotivation } from '../ai.js';
+import { generateJournalDraft, generateMorningMotivation, generateNarrativeJournal } from '../ai.js';
 import { getMonthlyRekap, calculateInternshipProgress } from '../rekap.js';
 import { getGajianReadiness, getGajianCycleInfo, calculateDaysRemaining } from '../gajian.js';
 import { buildMorningDigest } from '../morningDigest.js';
 import { getSession, saveSession, refreshAccessToken, getRefreshStatus } from '../sessionStore.js';
+import {
+  MIN_FIELD_CHARS,
+  loadJournalMemory,
+  addJournalMemoryNote,
+  appendJournalHistory,
+  validateJournalLengths,
+  getPendingAttendance,
+  savePendingAttendance,
+  updatePendingAttendance,
+  clearPendingAttendance,
+} from '../journalStore.js';
 
 const TELEGRAM_TOKEN = process.env.TG_TOKEN;
 const ALLOWED_CHAT_ID = process.env.TG_CHAT_ID;
@@ -107,6 +119,107 @@ function formatDraftForTelegram(raw) {
   );
 }
 
+function formatAttendancePreview(draft) {
+  const lenBadge = (val) => {
+    const len = String(val || '').trim().length;
+    return len >= MIN_FIELD_CHARS ? `${len} char` : `⚠️ ${len}/${MIN_FIELD_CHARS} char`;
+  };
+  const assumption = draft.assumptions
+    ? `💡 <i>Catatan: ${escapeHtml(draft.assumptions)}</i>\n\n`
+    : '';
+  const body =
+    `📝 <b>Preview Absensi &amp; Jurnal (${escapeHtml(draft.date)})</b>\n` +
+    `${assumption}` +
+    `1️⃣ <b>Uraian Aktivitas</b> <i>(${lenBadge(draft.activity_log)})</i>\n` +
+    `<pre><code>${escapeHtml(draft.activity_log)}</code></pre>\n\n` +
+    `2️⃣ <b>Pembelajaran yang Diperoleh</b> <i>(${lenBadge(draft.lesson_learned)})</i>\n` +
+    `<pre><code>${escapeHtml(draft.lesson_learned)}</code></pre>\n\n` +
+    `3️⃣ <b>Kendala yang Dialami</b> <i>(${lenBadge(draft.obstacles)})</i>\n` +
+    `<pre><code>${escapeHtml(draft.obstacles)}</code></pre>\n\n` +
+    `Kirim laporan ini ke portal MagangHub?`;
+
+  const buttons = {
+    inline_keyboard: [
+      [
+        { text: '✅ Kirim ke Portal', callback_data: `abs:send:${draft.date}` },
+        { text: '✏️ Revisi', callback_data: `abs:revise:${draft.date}` },
+      ],
+      [
+        { text: '❌ Batal', callback_data: `abs:cancel:${draft.date}` },
+        { text: '🌐 Buka Portal', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' },
+      ],
+    ],
+  };
+  return { body, buttons };
+}
+
+async function executeAttendanceSubmit(senderChatId, draft, { latitude, longitude, removeKeyboard = false, submitFn = submitAttendanceWithDailyLog } = {}) {
+  const lengthCheck = validateJournalLengths(draft);
+  if (!lengthCheck.ok) {
+    const detail = lengthCheck.short.map((f) => `${f.label} (${f.len}/${MIN_FIELD_CHARS})`).join(', ');
+    await sendTelegram(
+      senderChatId,
+      `⚠️ <b>Belum bisa dikirim — ada kolom kurang dari ${MIN_FIELD_CHARS} karakter:</b>\n${escapeHtml(detail)}\n\nKlik <b>✏️ Revisi</b> supaya AI memperpanjang paragrafnya.`,
+      formatAttendancePreview(draft).buttons
+    );
+    return;
+  }
+
+  await sendTelegram(senderChatId, '⏳ <i>Mengirim absensi &amp; jurnal ke portal MagangHub...</i>', removeKeyboard ? { remove_keyboard: true } : null);
+  const res = await submitFn({
+    date: draft.date,
+    activity_log: draft.activity_log,
+    lesson_learned: draft.lesson_learned,
+    obstacles: draft.obstacles,
+    latitude,
+    longitude,
+  });
+
+  if (res.ok) {
+    clearPendingAttendance();
+    if (draft.date === todayWIB()) markPortalDone(draft.date);
+    appendJournalHistory(draft.date, draft.memory_note || draft.story);
+    const verifyText = res.verified
+      ? `✅ <b>Absensi ${escapeHtml(draft.date)} berhasil dikirim &amp; terverifikasi di portal!</b> 🎉\n${escapeHtml(describeAttendance(res.verification, draft.date))}\n\nReminder hari ini resmi berhenti.`
+      : `✅ <b>Request kirim absensi ${escapeHtml(draft.date)} diterima portal!</b>\nℹ️ Verifikasi otomatis belum menampilkan record (mungkin delay). Coba cek sebentar lagi dengan <code>/status</code>.`;
+    await sendTelegram(senderChatId, verifyText);
+    return;
+  }
+
+  if (res.reason === 'already_submitted') {
+    clearPendingAttendance();
+    if (draft.date === todayWIB()) markPortalDone(draft.date);
+    await sendTelegram(
+      senderChatId,
+      `ℹ️ <b>Tidak dikirim ulang — absensi ${escapeHtml(draft.date)} sudah ada di portal.</b>\n${escapeHtml(describeAttendance(res.existing, draft.date))}`
+    );
+    return;
+  }
+
+  if (res.reason === 'location_required') {
+    updatePendingAttendance({ mode: 'waiting_location' }, draft.date);
+    await sendTelegram(
+      senderChatId,
+      `📍 <b>Portal mewajibkan lokasi GPS asli untuk absen hadir.</b>\nTap tombol <b>📍 Kirim Lokasi Sekarang</b> di bawah untuk melanjutkan pengiriman draft ${escapeHtml(draft.date)} (atau tap <b>Batal</b>).`,
+      {
+        keyboard: [
+          [{ text: '📍 Kirim Lokasi Sekarang', request_location: true }],
+          [{ text: 'Batal' }],
+        ],
+        resize_keyboard: true,
+        one_time_keyboard: true,
+      }
+    );
+    return;
+  }
+
+  await sendTelegram(
+    senderChatId,
+    `❌ <b>Gagal mengirim absensi (${escapeHtml(String(res.status || res.reason || 'error'))}).</b>\n${escapeHtml(res.message || 'Terjadi kesalahan saat menghubungi portal.')}\n\n<i>Draft masih tersimpan 30 menit — lo bisa coba klik kirim lagi setelah masalah teratasi.</i>`,
+    formatAttendancePreview(draft).buttons
+  );
+}
+
 export default function handler(req, res) {
   if (req.method === 'POST') return res.status(410).json({ error: 'Bot uses private polling on the lab server.' });
   return handleTelegramUpdate(req, res);
@@ -125,11 +238,12 @@ export async function handleTelegramUpdate(req, res) {
   const isCallback = !!update?.callback_query;
   const message = isCallback ? update.callback_query.message : update?.message;
   const senderChatId = isCallback ? update.callback_query.from.id : message?.chat?.id;
-  const text = (isCallback ? update.callback_query.data : message?.text)?.trim();
+  const location = !isCallback ? message?.location : null;
+  const text = ((isCallback ? update.callback_query.data : message?.text) || '').trim();
   const callbackQueryId = update?.callback_query?.id;
 
   const sender = isCallback ? { chat: message?.chat, from: update.callback_query.from } : message;
-  if (!text || !isAuthorizedTelegramMessage(sender, ALLOWED_CHAT_ID)) {
+  if ((!text && !location) || !isAuthorizedTelegramMessage(sender, ALLOWED_CHAT_ID)) {
     return res.status(200).json({ ok: true });
   }
 
@@ -163,6 +277,8 @@ export async function handleTelegramUpdate(req, res) {
         `• <code>/status</code> - Cek status kehadiran & persetujuan hari ini\n` +
         `• <code>/rekap</code> - Dashboard statistik bulanan, progress bar & countdown\n` +
         `• <code>/gajian</code> - Tracking kesiapan pengajuan uang saku & blocker mentor\n` +
+        `• <code>/absen [cerita]</code> - Susun jurnal naratif bermemori + kirim ke portal setelah konfirmasi\n` +
+        `• <code>/memori [catatan]</code> - Lihat atau tambah konteks project untuk jurnal\n` +
         `• <code>/draft [kegiatan]</code> - Generate narasi jurnal formal (3 kolom siap copas)\n` +
         `• <code>/pagi</code> - Briefing pagi (salam, berita Tech/AI &amp; Finance, plus loker)\n` +
         `• <code>/berita</code> - Ringkasan berita Tech, AI &amp; Finance terbaru\n` +
@@ -289,6 +405,74 @@ export async function handleTelegramUpdate(req, res) {
         `🔐 <b>Perbarui sesi MagangHub</b>\n\n` +
         `Kirim <code>/cookie COOKIE_BARU</code> dari browser agar auto-refresh token berjalan otomatis, atau <code>/token TOKEN_BARU</code> jika butuh cepat. Jangan bagikan data sesi kepada orang lain.`
       );
+    } else if (location) {
+      const pending = getPendingAttendance(todayWIB());
+      if (!pending || pending.mode !== 'waiting_location') {
+        await sendTelegram(senderChatId, 'ℹ️ Tidak ada draft absensi yang sedang menunggu lokasi. Gunakan <code>/absen [cerita]</code> untuk mulai.', { remove_keyboard: true });
+      } else if (Number.isFinite(location.latitude) && Number.isFinite(location.longitude)) {
+        await executeAttendanceSubmit(senderChatId, pending, {
+          latitude: location.latitude,
+          longitude: location.longitude,
+          removeKeyboard: true,
+        });
+      } else {
+        await sendTelegram(senderChatId, '⚠️ Koordinat lokasi tidak terbaca. Coba kirim ulang lewat tombol lokasi.');
+      }
+    } else if (isCallback && /^abs:(send|revise|cancel):(\d{4}-\d{2}-\d{2})$/.test(text)) {
+      const [, action, targetDate] = /^abs:(send|revise|cancel):(\d{4}-\d{2}-\d{2})$/.exec(text);
+      const pending = getPendingAttendance(targetDate);
+      if (targetDate !== todayWIB()) {
+        await sendTelegram(senderChatId, 'Draft itu untuk hari lain. Gunakan <code>/absen [cerita]</code> untuk hari ini.');
+      } else if (!pending) {
+        await sendTelegram(senderChatId, 'ℹ️ Draft absensi sudah kedaluwarsa atau sudah dibatalkan. Kirim <code>/absen [cerita]</code> lagi ya.');
+      } else if (action === 'cancel') {
+        clearPendingAttendance();
+        await sendTelegram(senderChatId, '🗑️ Draft absensi dibatalkan. Tidak ada data yang dikirim ke portal.', { remove_keyboard: true });
+      } else if (action === 'revise') {
+        updatePendingAttendance({ mode: 'waiting_revision' }, targetDate);
+        await sendTelegram(senderChatId, '✏️ Kirim catatan revisimu sekarang (mis. <i>"yang dimaksud WAF bukan WAP"</i> atau <i>"tambahkan koordinasi dengan mentor"</i>).\nKetik <code>batal</code> untuk membatalkan.');
+      } else {
+        await executeAttendanceSubmit(senderChatId, pending);
+      }
+    } else if (text.startsWith('/absen')) {
+      const story = text.replace(/^\/absen\s*/i, '').trim();
+      if (!story) {
+        await sendTelegram(
+          senderChatId,
+          '📝 <b>Format absen otomatis:</b>\nKetik: <code>/absen [cerita kegiatan hari ini]</code>\n\nContoh:\n<code>/absen tadi pagi rapat evaluasi anggaran, lanjut benerin issue WAF di halaman konten</code>'
+        );
+      } else {
+        const date = todayWIB();
+        const current = await readAttendance(date);
+        if (current.kind === 'record') {
+          markPortalDone(date);
+          await sendTelegram(
+            senderChatId,
+            `ℹ️ <b>Absensi ${escapeHtml(date)} sudah tercatat di portal.</b>\n${escapeHtml(describeAttendance(current, date))}`
+          );
+        } else {
+          await sendTelegram(senderChatId, '✍️ <i>Menyusun draft absensi &amp; jurnal naratif dari ceritamu...</i>');
+          const memory = loadJournalMemory();
+          const generated = await generateNarrativeJournal(story, { memory, date });
+          const pending = savePendingAttendance({ date, story, ...generated, mode: 'confirm' });
+          const preview = formatAttendancePreview(pending);
+          await sendTelegram(senderChatId, preview.body, preview.buttons);
+        }
+      }
+    } else if (text.startsWith('/memori')) {
+      const note = text.replace(/^\/memori\s*/i, '').trim();
+      if (!note) {
+        const mem = loadJournalMemory();
+        await sendTelegram(
+          senderChatId,
+          mem
+            ? `🧠 <b>Memori Konteks Magang:</b>\n<pre><code>${escapeHtml(mem)}</code></pre>\n\n<i>Tambah catatan: <code>/memori [catatan baru]</code></i>`
+            : '🧠 Memori konteks masih kosong.\n\nTambah konteks project/istilah dengan: <code>/memori [catatan]</code>\nContoh: <code>/memori mengerjakan Website Diklat; istilah wap biasanya maksudnya WAF</code>'
+        );
+      } else {
+        addJournalMemoryNote(note);
+        await sendTelegram(senderChatId, `✅ Catatan ditambahkan ke memori magang:\n<i>${escapeHtml(note)}</i>`);
+      }
     } else if (text.startsWith('/draft')) {
       const rawContent = text.replace(/^\/draft\s*/i, '').trim();
       if (!rawContent) {
@@ -337,6 +521,28 @@ export async function handleTelegramUpdate(req, res) {
         null,
         { disableWebPagePreview: true }
       );
+    } else if (!isCallback && !text.startsWith('/') && getPendingAttendance(todayWIB())?.mode === 'waiting_revision') {
+      const date = todayWIB();
+      const pending = getPendingAttendance(date);
+      if (/^batal$/i.test(text)) {
+        clearPendingAttendance();
+        await sendTelegram(senderChatId, '🗑️ Draft &amp; revisi dibatalkan. Tidak ada data yang dikirim ke portal.');
+      } else {
+        await sendTelegram(senderChatId, '✍️ <i>Merevisi draft sesuai catatanmu...</i>');
+        const memory = loadJournalMemory();
+        const revised = await generateNarrativeJournal(pending.story, {
+          memory,
+          previousDraft: pending,
+          revisionNote: text,
+          date,
+        });
+        const nextPending = savePendingAttendance({ ...pending, ...revised, mode: 'confirm' });
+        const preview = formatAttendancePreview(nextPending);
+        await sendTelegram(senderChatId, preview.body, preview.buttons);
+      }
+    } else if (!isCallback && !text.startsWith('/') && getPendingAttendance(todayWIB())?.mode === 'waiting_location' && /^batal$/i.test(text)) {
+      clearPendingAttendance();
+      await sendTelegram(senderChatId, '🗑️ Pengiriman absensi dibatalkan. Tidak ada data yang dikirim ke portal.', { remove_keyboard: true });
     } else if (!await handleReminderMessage({ text, callback: isCallback, message, send: (body, buttons) => sendTelegram(senderChatId, body, buttons) })) {
       const reply = !isCallback && !text.startsWith('/') ? await hermesReply(text) : null;
       await sendTelegram(

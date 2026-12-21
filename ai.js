@@ -41,7 +41,7 @@ async function callGemini(promptText, { temperature = 0.7, maxOutputTokens = 204
         maxOutputTokens,
       },
     },
-    { timeout: 15000 }
+    { timeout: 20000, signal: AbortSignal.timeout(20000) }
   );
   return res.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
 }
@@ -67,7 +67,8 @@ async function callOpenRouter(promptText, { temperature = 0.7, maxOutputTokens =
         'HTTP-Referer': 'https://github.com/AriHyuk/maganghub-absensi-notify',
         'X-Title': 'MagangHub Absensi Bot',
       },
-      timeout: 15000,
+      timeout: 20000,
+      signal: AbortSignal.timeout(20000),
     }
   );
   return res.data?.choices?.[0]?.message?.content?.trim();
@@ -120,6 +121,72 @@ export async function generateJournalDraft(rawInput) {
     `<b>3. Kendala yang Dialami</b>\n` +
     `• Tidak ada kendala teknis yang signifikan; seluruh tugas dapat diselesaikan dengan baik melalui koordinasi aktif.`
   );
+}
+
+/**
+ * Generate draf jurnal naratif 3 paragraf dengan konteks memori magang untuk submit portal.
+ */
+export async function generateNarrativeJournal(
+  story,
+  { memory = '', previousDraft = null, revisionNote = '', date = '', summarizeFn = generateTextWithAI } = {}
+) {
+  const cleanStory = String(story || '').trim();
+  if (!cleanStory) throw new Error('Cerita kegiatan kosong.');
+
+  const revisionBlock = previousDraft && revisionNote
+    ? [
+        '',
+        'DRAFT SEBELUMNYA:',
+        `Uraian Aktivitas: ${previousDraft.activity_log}`,
+        `Pembelajaran yang Diperoleh: ${previousDraft.lesson_learned}`,
+        `Kendala yang Dialami: ${previousDraft.obstacles}`,
+        '',
+        `CATATAN REVISI PENGGUNA: "${revisionNote.trim()}"`,
+        'Perbarui draft sebelumnya mengikuti catatan revisi pengguna tanpa menghilangkan bagian lain yang masih relevan.',
+      ].join('\n')
+    : '';
+
+  const prompt = [
+    'Kamu membantu peserta magang menulis laporan harian resmi MagangHub Kemnaker dalam Bahasa Indonesia baku dan natural.',
+    'Gaya tulisan: tiap kolom berupa 1 paragraf naratif yang rapi dan mengalir (bukan bullet list, tanpa markdown, tanpa tag HTML).',
+    'Aturan ketat:',
+    '1. Hanya tulis kegiatan berdasarkan cerita pengguna dan konteks memori yang relevan. JANGAN mengarang proyek, angka, atau kejadian yang tidak disebutkan.',
+    '2. Jika ada kemungkinan typo atau singkatan (mis. "wap" -> "WAF" jika sesuai memori), perbaiki dengan wajar dan jelaskan singkat di field "assumptions". Jika tidak ada asumsi khusus, isi "assumptions" dengan string kosong "".',
+    '3. Masing-masing field "activity_log", "lesson_learned", dan "obstacles" WAJIB minimal 130 karakter dan maksimal 900 karakter (portal mensyaratkan minimal 100 karakter).',
+    '4. Jika pengguna tidak menyebut kendala spesifik, jelaskan kendala teknis wajar dari aktivitas yang disebutkan (mis. proses penelusuran/penyesuaian pada aktivitas tersebut) tanpa mengarang insiden baru.',
+    '5. Balas HANYA JSON valid tanpa markdown fence dengan struktur persis:',
+    '{"assumptions":"","activity_log":"","lesson_learned":"","obstacles":"","memory_note":"1 kalimat ringkas fakta project/istilah/kegiatan hari ini untuk memori"}',
+    date ? `\nTanggal: ${date}` : '',
+    memory ? `\nMEMORI KONTEKS MAGANG:\n${memory}` : '',
+    `\nCERITA PENGGUNA:\n"${cleanStory}"`,
+    revisionBlock,
+  ].filter(Boolean).join('\n');
+
+  const raw = await summarizeFn(prompt, { temperature: 0.35, maxOutputTokens: 2048 });
+  if (!raw) throw new Error('AI tidak merespons. Coba kirim ulang sebentar lagi.');
+
+  const cleaned = raw.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  let parsed;
+  try {
+    if (start === -1 || end === -1 || end < start) throw new Error('no json');
+    parsed = JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    throw new Error('Format hasil draf AI tidak valid. Coba ulangi /absen.');
+  }
+  const draft = {
+    assumptions: String(parsed.assumptions || '').trim(),
+    activity_log: String(parsed.activity_log || '').trim(),
+    lesson_learned: String(parsed.lesson_learned || '').trim(),
+    obstacles: String(parsed.obstacles || '').trim(),
+    memory_note: String(parsed.memory_note || '').trim().slice(0, 220),
+  };
+
+  if (!draft.activity_log || !draft.lesson_learned || !draft.obstacles) {
+    throw new Error('Hasil draf AI tidak lengkap (ada kolom kosong).');
+  }
+  return draft;
 }
 
 /**

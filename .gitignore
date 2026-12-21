@@ -31,3 +31,7 @@ auto-login-error.png
 login_page.html
 .reminders.json
 .reminders.json.tmp
+.pending-attendance.json
+.pending-attendance.json.tmp
+journal-memory.md
+journal-memory.md.tmp
