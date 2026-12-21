@@ -152,7 +152,9 @@ npm run sync-local
 | **`/draft <kegiatan>`** | Meracik catatan kerja kasar menjadi draf jurnal formal berstandar Kemnaker (3 format seksi) menggunakan AI |
 | **`/pagi`** | Mengirim briefing pagi lengkap (salam, countdown uang saku, berita Tech/AI & Finance, dan loker IT) |
 | **`/berita`** | Mengambil ringkasan berita Tech, AI & Finance terbaru |
-| **`/loker`** | Mengambil info loker IT terbaru (Backend, Frontend, Fullstack, DevOps, Engineer, Architect) |
+| **`/loker [kata]`** | Mengambil info loker IT terbaru anti-duplikat + skor kecocokan AI + tombol simpan/skip (atau `/loker saved`) |
+| **`/profil [catatan]`** | Melihat atau mengatur profil skill/pengalaman untuk skor kecocokan loker AI |
+| **`/saved`** | Melihat daftar loker tersimpan lengkap dengan tombol hapus |
 | **`/token <token>`** | Memperbarui token akses MagangHub langsung dari chat Telegram tanpa buka Vercel |
 | **`/sync`** | Menampilkan panduan sinkronisasi token cepat |
 | **`/help`** | Menampilkan panduan bantuan bot |

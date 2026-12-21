@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { generateTextWithAI } from './ai.js';
+import { makeJobId, loadJobsState, loadJobProfile, recordShownJobs, buildJobActionButtons } from './jobStore.js';
 
 const REQUEST_TIMEOUT_MS = 8000;
 const USER_AGENT = 'Mozilla/5.0 (compatible; NotifyAbsensiBot/1.0)';
@@ -187,18 +188,32 @@ export function selectNewsItems(items, limit = 4) {
   return picked.slice(0, limit);
 }
 
-export function filterAndPickJobs(rawJobs, limit = 5) {
+export function filterAndPickJobs(rawJobs, limit = 5, { keyword = '', excludeIds = new Set(), skippedIds = new Set() } = {}) {
+  const kw = String(keyword || '').trim().toLowerCase();
   const matched = rawJobs
     .map((job) => {
       const roleTag = matchJobRole(job.title);
       if (!roleTag || !job.title || !job.url) return null;
-      return { ...job, roleTag };
+      const id = job.id || makeJobId(job);
+      if (skippedIds.has(id)) return null;
+      if (kw) {
+        const haystack = `${job.title} ${job.company || ''} ${job.tags || ''} ${job.location || ''} ${roleTag}`.toLowerCase();
+        if (!haystack.includes(kw)) return null;
+      }
+      return { ...job, id, roleTag, _seen: excludeIds.has(id) };
     })
     .filter(Boolean)
-    .sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
+    .sort((a, b) => {
+      if (a._seen !== b._seen) return a._seen ? 1 : -1;
+      return (b.publishedAt || 0) - (a.publishedAt || 0);
+    });
+
+  // For default feed (no keyword), strictly hide already-seen jobs.
+  // For manual keyword search, prefer unseen first and fall back to seen matches if needed.
+  const filtered = kw ? matched : matched.filter((j) => !j._seen);
 
   const unique = dedupeByKey(
-    matched,
+    filtered,
     (j) => `${j.title.toLowerCase().replace(/[^a-z0-9]/g, '')}:${(j.company || '').toLowerCase()}`
   );
 
@@ -213,7 +228,8 @@ export function filterAndPickJobs(rawJobs, limit = 5) {
     for (const { tag } of ROLE_BUCKETS) {
       const list = buckets.get(tag);
       if (list && list.length > 0) {
-        picked.push(list.shift());
+        const { _seen, ...cleanJob } = list.shift();
+        picked.push(cleanJob);
         added = true;
         if (picked.length >= limit) break;
       }
@@ -239,7 +255,7 @@ export async function fetchMorningNews({ limit = 4, httpGet = axios.get } = {}) 
   return selectNewsItems(all, limit);
 }
 
-export async function fetchMatchingJobs({ limit = 5, httpGet = axios.get } = {}) {
+export async function fetchMatchingJobs({ limit = 5, keyword = '', excludeIds = new Set(), skippedIds = new Set(), httpGet = axios.get } = {}) {
   const settled = await Promise.allSettled(
     JOB_SOURCES.map(async (src) => {
       if (src.type === 'rss') {
@@ -263,21 +279,27 @@ export async function fetchMatchingJobs({ limit = 5, httpGet = axios.get } = {})
     })
   );
   const all = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
-  return filterAndPickJobs(all, limit);
+  return filterAndPickJobs(all, limit, { keyword, excludeIds, skippedIds });
 }
 
-async function enrichWithAI(news, jobs, summarizeFn = generateTextWithAI) {
+async function enrichWithAI(news, jobs, { profile = '', summarizeFn = generateTextWithAI } = {}) {
   if ((news.length === 0 && jobs.length === 0) || typeof summarizeFn !== 'function') return null;
+  const hasProfile = Boolean(String(profile || '').trim());
   const prompt = [
     'Ringkas item berita dan loker di bawah dalam Bahasa Indonesia yang singkat dan tajam.',
+    hasProfile
+      ? 'Bandingkan setiap loker dengan PROFIL PENGGUNA dan beri skor kecocokan 0-100 (integer) serta note singkat match/gap (maks 6 kata). Jangan mengarang skill pengguna.'
+      : 'Untuk setiap loker beri note singkat highlight role/stack (2-5 kata).',
     'Balas HANYA JSON valid tanpa markdown fence dengan struktur:',
-    '{"news":[{"id":"N1","summary":"1 kalimat ringkas intinya"}],"jobs":[{"id":"J1","note":"2-5 kata highlight role/stack"}]}',
-    '',
+    hasProfile
+      ? '{"news":[{"id":"N1","summary":"1 kalimat ringkas intinya"}],"jobs":[{"id":"J1","score":80,"note":"Node/Go cocok; perlu AWS"}]}'
+      : '{"news":[{"id":"N1","summary":"1 kalimat ringkas intinya"}],"jobs":[{"id":"J1","note":"2-5 kata highlight role/stack"}]}',
+    hasProfile ? `\nPROFIL PENGGUNA:\n${profile}\n` : '',
     'BERITA:',
     ...news.map((n, i) => `N${i + 1}: [${n.topic}/${n.source}] ${n.title}`),
     '',
     'LOKER:',
-    ...jobs.map((j, i) => `J${i + 1}: [${j.roleTag}] ${j.title} @ ${j.company || '-'} (${j.location || 'Remote'})`),
+    ...jobs.map((j, i) => `J${i + 1}: [${j.roleTag}] ${j.title} @ ${j.company || '-'} (${j.location || 'Remote'}) ${j.tags ? `[${j.tags.slice(0, 80)}]` : ''}`),
   ].join('\n');
 
   try {
@@ -287,28 +309,64 @@ async function enrichWithAI(news, jobs, summarizeFn = generateTextWithAI) {
     const parsed = JSON.parse(cleaned);
     const newsMap = new Map((parsed.news || []).map((x) => [x.id, String(x.summary || '').trim()]));
     const jobMap = new Map((parsed.jobs || []).map((x) => [x.id, String(x.note || '').trim()]));
-    return { newsMap, jobMap };
+    const scoreMap = new Map();
+    if (hasProfile) {
+      for (const x of parsed.jobs || []) {
+        const n = Number(x.score);
+        if (Number.isFinite(n)) scoreMap.set(x.id, Math.min(100, Math.max(0, Math.round(n))));
+      }
+    }
+    return { newsMap, jobMap, scoreMap };
   } catch {
     return null;
   }
 }
 
-export async function buildMorningDigest({
+export async function buildMorningDigestPayload({
   includeNews = true,
   includeJobs = true,
   newsLimit = 4,
   jobLimit = 5,
+  keyword = '',
+  trackState = false,
+  profile,
   httpGet = axios.get,
   summarizeFn = generateTextWithAI,
 } = {}) {
-  const [news, jobs] = await Promise.all([
+  const jobState = trackState ? loadJobsState() : { seen: [], skipped: [] };
+  const effectiveProfile = profile !== undefined ? profile : (trackState ? loadJobProfile() : '');
+  const excludeIds = new Set(jobState.seen);
+  const skippedIds = new Set(jobState.skipped);
+
+  const [news, rawPickedJobs] = await Promise.all([
     includeNews ? fetchMorningNews({ limit: newsLimit, httpGet }) : Promise.resolve([]),
-    includeJobs ? fetchMatchingJobs({ limit: jobLimit, httpGet }) : Promise.resolve([]),
+    includeJobs ? fetchMatchingJobs({ limit: jobLimit, keyword, excludeIds, skippedIds, httpGet }) : Promise.resolve([]),
   ]);
 
-  if (news.length === 0 && jobs.length === 0) return '';
+  if (news.length === 0 && rawPickedJobs.length === 0) {
+    return { text: '', jobs: [], replyMarkup: null };
+  }
 
-  const aiNotes = await enrichWithAI(news, jobs, summarizeFn);
+  const aiNotes = await enrichWithAI(news, rawPickedJobs, { profile: effectiveProfile, summarizeFn });
+
+  const jobs = rawPickedJobs
+    .map((job, idx) => ({
+      ...job,
+      id: job.id || makeJobId(job),
+      score: aiNotes?.scoreMap.get(`J${idx + 1}`) ?? null,
+      note: aiNotes?.jobMap.get(`J${idx + 1}`) || '',
+    }))
+    .sort((a, b) => {
+      if (a.score !== null && b.score !== null && b.score !== a.score) return b.score - a.score;
+      if (a.score !== null && b.score === null) return -1;
+      if (a.score === null && b.score !== null) return 1;
+      return 0;
+    });
+
+  if (trackState && jobs.length > 0) {
+    recordShownJobs(jobs);
+  }
+
   const sections = [];
 
   const appendBounded = (header, lines, maxLen) => {
@@ -333,16 +391,29 @@ export async function buildMorningDigest({
   }
 
   if (jobs.length > 0) {
+    const jobHeader = keyword
+      ? `💼 <b>Info Loker IT (Filter: ${escapeTelegramHtml(keyword)}):</b>`
+      : '💼 <b>Info Loker IT (Remote/Global):</b>';
     const lines = jobs.map((job, idx) => {
-      const note = aiNotes?.jobMap.get(`J${idx + 1}`);
+      const scoreBadge = job.score !== null ? ` <b>${job.score}%</b>` : '';
       const company = job.company ? ` — ${escapeTelegramHtml(job.company)}` : '';
+      const note = job.note ? ` <i>(${escapeTelegramHtml(job.note)})</i>` : '';
       const link = `<a href="${escapeTelegramHtml(job.url)}">${escapeTelegramHtml(job.title)}</a>`;
-      return `• <b>[${escapeTelegramHtml(job.roleTag)}]</b> ${link}${company}${note ? ` <i>(${escapeTelegramHtml(note)})</i>` : ''}`;
+      return `${idx + 1}. <b>[${escapeTelegramHtml(job.roleTag)}]</b>${scoreBadge} ${link}${company}${note}`;
     });
     const used = sections.join('\n\n').length;
-    const sec = appendBounded('💼 <b>Info Loker IT (Remote/Global):</b>', lines, Math.max(800, 3400 - used));
+    const sec = appendBounded(jobHeader, lines, Math.max(800, 3400 - used));
     if (sec) sections.push(sec);
   }
 
-  return sections.join('\n\n');
+  return {
+    text: sections.join('\n\n'),
+    jobs,
+    replyMarkup: trackState && jobs.length > 0 ? buildJobActionButtons(jobs) : null,
+  };
+}
+
+export async function buildMorningDigest(options = {}) {
+  const payload = await buildMorningDigestPayload({ ...options, trackState: options.trackState ?? false });
+  return payload.text;
 }

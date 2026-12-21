@@ -35,3 +35,7 @@ login_page.html
 .pending-attendance.json.tmp
 journal-memory.md
 journal-memory.md.tmp
+job-profile.md
+job-profile.md.tmp
+.jobs-state.json
+.jobs-state.json.tmp

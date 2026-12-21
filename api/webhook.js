@@ -6,7 +6,16 @@ import axios from 'axios';
 import { generateJournalDraft, generateMorningMotivation, generateNarrativeJournal } from '../ai.js';
 import { getMonthlyRekap, calculateInternshipProgress } from '../rekap.js';
 import { getGajianReadiness, getGajianCycleInfo, calculateDaysRemaining } from '../gajian.js';
-import { buildMorningDigest } from '../morningDigest.js';
+import { buildMorningDigestPayload } from '../morningDigest.js';
+import {
+  loadJobProfile,
+  saveJobProfile,
+  saveJobById,
+  skipJobById,
+  unsaveJobById,
+  getSavedJobs,
+  buildSavedActionButtons,
+} from '../jobStore.js';
 import { getSession, saveSession, refreshAccessToken, getRefreshStatus } from '../sessionStore.js';
 import {
   MIN_FIELD_CHARS,
@@ -282,7 +291,9 @@ export async function handleTelegramUpdate(req, res) {
         `• <code>/draft [kegiatan]</code> - Generate narasi jurnal formal (3 kolom siap copas)\n` +
         `• <code>/pagi</code> - Briefing pagi (salam, berita Tech/AI &amp; Finance, plus loker)\n` +
         `• <code>/berita</code> - Ringkasan berita Tech, AI &amp; Finance terbaru\n` +
-        `• <code>/loker</code> - Info loker IT (BE, FE, Fullstack, DevOps, Engineer, Architect)\n` +
+        `• <code>/loker [kata]</code> - Info loker IT anti-duplikat + skor AI (atau <code>/loker saved</code>)\n` +
+        `• <code>/profil [catatan]</code> - Lihat atau atur profil skill untuk skor kecocokan loker\n` +
+        `• <code>/saved</code> - Lihat daftar loker yang kamu simpan\n` +
         `• <code>/token [token]</code> - Update token sesi MagangHub langsung dari chat\n` +
         `• <code>/sync</code> - Panduan memperbarui sesi\n` +
         `• <code>/help</code> - Panduan bantuan`,
@@ -491,34 +502,108 @@ export async function handleTelegramUpdate(req, res) {
         };
         await sendTelegram(senderChatId, formattedDraft, draftButtons);
       }
+    } else if (isCallback && /^job:(save|skip|unsave):([a-f0-9]{8})$/.test(text)) {
+      const [, action, id] = /^job:(save|skip|unsave):([a-f0-9]{8})$/.exec(text);
+      if (action === 'save') {
+        const res = saveJobById(id);
+        await sendTelegram(
+          senderChatId,
+          !res.ok
+            ? 'ℹ️ Loker itu sudah tidak ada di daftar terbaru.'
+            : res.alreadySaved
+              ? `⭐ <b>${escapeHtml(res.job.title)}</b> sudah ada di <code>/saved</code>.`
+              : `⭐ Disimpan ke <code>/saved</code>: <b>${escapeHtml(res.job.title)}</b>${res.job.company ? ` — ${escapeHtml(res.job.company)}` : ''}`
+        );
+      } else if (action === 'skip') {
+        const res = skipJobById(id);
+        await sendTelegram(
+          senderChatId,
+          res.ok
+            ? `⏭ Di-skip (tidak akan ditampilkan lagi): <b>${escapeHtml(res.job.title)}</b>`
+            : 'ℹ️ Loker itu sudah tidak ada di daftar terbaru.'
+        );
+      } else {
+        const res = unsaveJobById(id);
+        await sendTelegram(
+          senderChatId,
+          res.ok
+            ? `🗑 Dihapus dari <code>/saved</code>: <b>${escapeHtml(res.job.title)}</b>`
+            : 'ℹ️ Loker itu sudah tidak ada di <code>/saved</code>.'
+        );
+      }
+    } else if (text.startsWith('/profil')) {
+      const profileText = text.replace(/^\/profil\s*/i, '').trim();
+      if (!profileText) {
+        const current = loadJobProfile();
+        await sendTelegram(
+          senderChatId,
+          current
+            ? `🎯 <b>Profil Pencarian Kerja:</b>\n<pre><code>${escapeHtml(current)}</code></pre>\n\n<i>Perbarui dengan <code>/profil [stack, pengalaman, target level]</code></i>`
+            : '🎯 Profil pencarian kerja belum diisi.\n\nIsi sekali agar AI bisa memberi skor kecocokan 0–100 pada loker:\n<code>/profil Backend/Fullstack Junior-Mid. Stack: Go, Node.js, Laravel, PostgreSQL, Docker, AWS. Prefer remote atau Jakarta.</code>'
+        );
+      } else {
+        saveJobProfile(profileText);
+        await sendTelegram(senderChatId, '✅ Profil pencarian kerja berhasil disimpan! Berikutnya <code>/loker</code> dan <code>/pagi</code> akan menghitung skor kecocokan AI berdasarkan profil ini.');
+      }
+    } else if (text === '/saved' || /^\/loker\s+saved$/i.test(text)) {
+      const saved = getSavedJobs();
+      if (saved.length === 0) {
+        await sendTelegram(senderChatId, '📭 Belum ada loker tersimpan. Ketik <code>/loker</code> lalu klik tombol <b>⭐ #1</b> untuk menyimpan.');
+      } else {
+        const lines = saved.slice(0, 8).map((job, idx) => {
+          const score = job.score !== null && job.score !== undefined ? ` <b>${job.score}%</b>` : '';
+          const company = job.company ? ` — ${escapeHtml(job.company)}` : '';
+          return `${idx + 1}. <b>[${escapeHtml(job.roleTag || 'IT')}]</b>${score} <a href="${escapeHtml(job.url)}">${escapeHtml(job.title)}</a>${company}`;
+        });
+        await sendTelegram(
+          senderChatId,
+          `⭐ <b>Loker Tersimpan (${saved.length}):</b>\n${lines.join('\n')}`,
+          buildSavedActionButtons(saved),
+          { disableWebPagePreview: true }
+        );
+      }
     } else if (text.startsWith('/pagi')) {
       await sendTelegram(senderChatId, '🌅 <i>Menyusun briefing pagi (berita Tech/AI, Finance &amp; loker)...</i>');
       const gajianInfo = getGajianCycleInfo();
       const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
       const greeting = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
-      const digest = await buildMorningDigest();
+      const payload = await buildMorningDigestPayload({ trackState: true });
       await sendTelegram(
         senderChatId,
-        digest ? `${greeting}\n\n${digest}` : greeting,
-        null,
+        payload.text ? `${greeting}\n\n${payload.text}` : greeting,
+        payload.replyMarkup,
         { disableWebPagePreview: true }
       );
     } else if (text.startsWith('/berita')) {
       await sendTelegram(senderChatId, '📰 <i>Mengambil berita Tech, AI &amp; Finance terbaru...</i>');
-      const digest = await buildMorningDigest({ includeNews: true, includeJobs: false, newsLimit: 6 });
+      const payload = await buildMorningDigestPayload({ includeNews: true, includeJobs: false, newsLimit: 6, trackState: false });
       await sendTelegram(
         senderChatId,
-        digest || '⚠️ Berita belum bisa diambil dari feed saat ini. Coba lagi nanti.',
+        payload.text || '⚠️ Berita belum bisa diambil dari feed saat ini. Coba lagi nanti.',
         null,
         { disableWebPagePreview: true }
       );
     } else if (text.startsWith('/loker')) {
-      await sendTelegram(senderChatId, '💼 <i>Mencari info loker IT terbaru (BE, FE, Fullstack, DevOps, Engineer, Architect)...</i>');
-      const digest = await buildMorningDigest({ includeNews: false, includeJobs: true, jobLimit: 6 });
+      const keyword = text.replace(/^\/loker\s*/i, '').trim();
       await sendTelegram(
         senderChatId,
-        digest || '⚠️ Info loker belum bisa diambil saat ini. Coba lagi nanti.',
-        null,
+        keyword
+          ? `💼 <i>Mencari loker IT dengan filter "<b>${escapeHtml(keyword)}</b>"...</i>`
+          : '💼 <i>Mencari loker IT terbaru yang belum pernah ditampilkan...</i>'
+      );
+      const payload = await buildMorningDigestPayload({
+        includeNews: false,
+        includeJobs: true,
+        jobLimit: 6,
+        keyword,
+        trackState: true,
+      });
+      await sendTelegram(
+        senderChatId,
+        payload.text || (keyword
+          ? `ℹ️ Belum ada loker cocok dengan filter "<b>${escapeHtml(keyword)}</b>". Coba kata kunci lain atau <code>/saved</code>.`
+          : 'ℹ️ Belum ada loker baru yang belum pernah dikirim. Coba <code>/loker [keyword]</code> untuk cari spesifik atau <code>/saved</code>.'),
+        payload.replyMarkup,
         { disableWebPagePreview: true }
       );
     } else if (!isCallback && !text.startsWith('/') && getPendingAttendance(todayWIB())?.mode === 'waiting_revision') {
