@@ -44,19 +44,19 @@ async function sendTelegram(chatId, text, replyMarkup = null, { disableWebPagePr
   });
 }
 
-async function handleRekap() {
+async function handleRekap(target = 'current') {
   const session = await getSession();
   let token = session.token;
   let cookie = session.cookie;
 
   try {
     try {
-      return await getMonthlyRekap(token, cookie);
+      return await getMonthlyRekap(token, cookie, { target });
     } catch (firstErr) {
       if (firstErr.response?.status === 401 || firstErr.response?.status === 403) {
         const refreshed = await refreshAccessToken(cookie);
         if (refreshed) {
-          return await getMonthlyRekap(refreshed.token, refreshed.cookie);
+          return await getMonthlyRekap(refreshed.token, refreshed.cookie, { target });
         }
       }
       throw firstErr;
@@ -271,7 +271,7 @@ export async function handleTelegramUpdate(req, res) {
         inline_keyboard: [
           [
             { text: '🔍 Status Hari Ini', callback_data: '/status' },
-            { text: '📊 Rekap Bulanan', callback_data: '/rekap' },
+            { text: '📊 Rekap Periode', callback_data: '/rekap' },
           ],
           [
             { text: '💸 Info Uang Saku', callback_data: '/gajian' },
@@ -284,7 +284,7 @@ export async function handleTelegramUpdate(req, res) {
         `👋 <b>Halo! Asisten Absensi, Jurnal & Gajian MagangHub siap membantu saat server aktif.</b>\n\n` +
         `Perintah yang tersedia:\n` +
         `• <code>/status</code> - Cek status kehadiran & persetujuan hari ini\n` +
-        `• <code>/rekap</code> - Dashboard statistik bulanan, progress bar & countdown\n` +
+        `• <code>/rekap [lalu|nomor]</code> - Statistik kehadiran per periode (tgl 21–20), progress bar & countdown\n` +
         `• <code>/gajian</code> - Tracking kesiapan pengajuan uang saku & blocker mentor\n` +
         `• <code>/absen [cerita]</code> - Susun jurnal naratif bermemori + kirim ke portal setelah konfirmasi\n` +
         `• <code>/memori [catatan]</code> - Lihat atau tambah konteks project untuk jurnal\n` +
@@ -306,7 +306,7 @@ export async function handleTelegramUpdate(req, res) {
       const statusButtons = {
         inline_keyboard: [
           [
-            { text: '📊 Rekap Bulanan', callback_data: '/rekap' },
+            { text: '📊 Rekap Periode', callback_data: '/rekap' },
             { text: '💸 Info Gajian', callback_data: '/gajian' },
           ],
           [
@@ -316,8 +316,16 @@ export async function handleTelegramUpdate(req, res) {
       };
       await sendTelegram(senderChatId, `📊 <b>Status Absensi MagangHub:</b>\n\n${statusText}`, statusButtons);
     } else if (text.startsWith('/rekap')) {
-      await sendTelegram(senderChatId, '📊 <i>Sedang mengkalkulasi rekapitulasi kehadiran dan progress magang...</i>');
-      const rekapText = await handleRekap();
+      const arg = text.replace(/^\/rekap\s*/i, '').trim().toLowerCase();
+      let target = 'current';
+      if (['lalu', 'prev', 'sebelumnya'].includes(arg)) target = 'previous';
+      else if (/^\d+$/.test(arg)) target = parseInt(arg, 10);
+
+      await sendTelegram(senderChatId, '📊 <i>Sedang mengkalkulasi rekapitulasi kehadiran per periode...</i>');
+      const rekapText = await handleRekap(target);
+      const toggleBtn = target === 'current'
+        ? { text: '⬅️ Periode Lalu', callback_data: '/rekap lalu' }
+        : { text: '➡️ Periode Aktif', callback_data: '/rekap' };
       const rekapButtons = {
         inline_keyboard: [
           [
@@ -325,6 +333,7 @@ export async function handleTelegramUpdate(req, res) {
             { text: '💸 Info Gajian', callback_data: '/gajian' },
           ],
           [
+            toggleBtn,
             { text: '🌐 Buka Riwayat MagangHub', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/riwayat' },
           ],
         ],
@@ -337,7 +346,7 @@ export async function handleTelegramUpdate(req, res) {
         inline_keyboard: [
           [
             { text: '🔍 Cek Status', callback_data: '/status' },
-            { text: '📊 Rekap Bulanan', callback_data: '/rekap' },
+            { text: '📊 Rekap Periode', callback_data: '/rekap' },
           ],
           [
             {

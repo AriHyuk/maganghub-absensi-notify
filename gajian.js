@@ -1,103 +1,19 @@
 import axios from 'axios';
-import { calculateInternshipProgress } from './rekap.js';
+import { calculateInternshipProgress, getInternshipCycleInfo } from './rekap.js';
 import { getSession, refreshAccessToken } from './sessionStore.js';
 
 const PARTICIPANT_ID = process.env.PARTICIPANT_ID || '57aaeb80-9724-4ecd-a89e-e7ad2abbf8ca';
 const SCHEDULE_ID = process.env.SCHEDULE_ID || '19273eb6-983a-4b47-bb6e-6ff4c183c8b1';
-const PERIOD_START = process.env.PERIOD_START || '2026-09-21';
-
-const months = [
-  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
-];
-const shortMonths = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
-  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
-];
-
-function pad2(n) {
-  return String(n).padStart(2, '0');
-}
 
 function escapeHtml(str) {
   return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function buildCycle(endYear, endMonth) {
-  let startYear = endYear;
-  let startMonth = endMonth - 1;
-  if (startMonth < 0) {
-    startMonth = 11;
-    startYear -= 1;
-  }
-
-  const periodStart = `${startYear}-${pad2(startMonth + 1)}-21`;
-  const targetDateOnly = `${endYear}-${pad2(endMonth + 1)}-20`;
-  const targetOpensAt = `${targetDateOnly}T16:00:00+07:00`;
-  const targetClosesAt = `${endYear}-${pad2(endMonth + 1)}-22T23:59:59+07:00`;
-  const targetMonthName = `${months[endMonth]} ${endYear}`;
-  const startYearLabel = startYear !== endYear ? ` ${startYear}` : '';
-  const periodStr = `21 ${months[startMonth]}${startYearLabel} – 20 ${months[endMonth]} ${endYear}`;
-  const periodShortStr = `21 ${shortMonths[startMonth]}${startYearLabel} – 20 ${shortMonths[endMonth]} ${endYear}`;
-  const targetDateFormatted = `20 ${targetMonthName}`;
-
-  const [baseY, baseM] = PERIOD_START.split('-').map(Number);
-  const rawNum = (startYear - baseY) * 12 + ((startMonth + 1) - baseM) + 1;
-  const periodNumber = Number.isFinite(rawNum) && rawNum >= 1 ? rawNum : null;
-
-  return {
-    periodNumber,
-    targetOpensAt,
-    targetDateOnly,
-    targetClosesAt,
-    periodStart,
-    periodEnd: targetDateOnly,
-    periodStr,
-    periodShortStr,
-    targetMonthName,
-    targetDateFormatted,
-  };
-}
-
 /**
- * Hitung periode magang aktif (mulai tiap tgl 21) beserta siklus sebelumnya.
+ * Re-export helper periode aktif magang agar pemanggil lama tetap kompatibel.
  */
 export function getGajianCycleInfo(now = new Date()) {
-  const wibStr = now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' });
-  const wibDate = new Date(wibStr);
-  const year = wibDate.getFullYear();
-  const month = wibDate.getMonth(); // 0-indexed
-  const day = wibDate.getDate();
-
-  let activeEndYear = year;
-  let activeEndMonth = month;
-  if (day >= 21) {
-    activeEndMonth += 1;
-    if (activeEndMonth > 11) {
-      activeEndMonth = 0;
-      activeEndYear += 1;
-    }
-  }
-
-  let prevEndYear = activeEndYear;
-  let prevEndMonth = activeEndMonth - 1;
-  if (prevEndMonth < 0) {
-    prevEndMonth = 11;
-    prevEndYear -= 1;
-  }
-
-  const active = buildCycle(activeEndYear, activeEndMonth);
-  const rawPrevious = buildCycle(prevEndYear, prevEndMonth);
-  const previousCycle = rawPrevious.periodNumber ? rawPrevious : null;
-  const checkClaimCycle = day >= 21 && day <= 25 && previousCycle ? previousCycle : active;
-
-  return {
-    ...active,
-    dayOfMonthWib: day,
-    previousCycle,
-    checkClaimCycle,
-    checkClaimPeriodStart: checkClaimCycle.periodStart,
-  };
+  return getInternshipCycleInfo(now);
 }
 
 /**

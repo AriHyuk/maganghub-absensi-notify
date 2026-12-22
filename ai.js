@@ -252,14 +252,13 @@ export async function generateMorningMotivation(
   let opener = fallbackOpener;
 
   if (useAi && aiFn) {
-    const vibe = claim?.submitted_at ? 'periode_sebelumnya_sudah_diajukan' : 'hari_kerja_biasa';
     const prompt = [
       `Tulis 1-2 kalimat sapaan pagi singkat (maksimal 160 karakter) dalam Bahasa Indonesia santai dan hangat untuk seorang programmer magang di hari ${weekday}.`,
-      `Konteks ringan: ${vibe}. Variasi ke-${Math.abs(dayIndex) % 31}.`,
-      'Aturan: teks biasa tanpa tag HTML, tanpa markdown, tanpa tanda kutip, JANGAN ulangi sapaan "Selamat pagi"/"Pagi" karena sudah ada di judul, JANGAN sebut tanggal atau nominal uang, JANGAN mengarang status absensi/gaji.',
+      `Variasi ke-${Math.abs(dayIndex) % 31}.`,
+      'Aturan: teks biasa tanpa tag HTML, tanpa markdown, tanpa tanda kutip, JANGAN ulangi sapaan "Selamat pagi"/"Pagi" karena sudah ada di judul, JANGAN sebut tanggal atau nominal uang, JANGAN menyinggung status absensi, kode, atau pengajuan uang saku.',
     ].join('\n');
     try {
-      const generated = await aiFn(prompt, { temperature: 0.9, maxOutputTokens: 120 });
+      const generated = await aiFn(prompt, { temperature: 0.9, maxOutputTokens: 512 });
       const rawClean = String(generated || '')
         .replace(/^["'“”]+|["'“”]+$/g, '')
         .replace(/^(selamat\s+)?pagi[,!.\s—-]*/i, '')

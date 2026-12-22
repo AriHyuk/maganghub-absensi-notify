@@ -8,6 +8,110 @@ const PARTICIPANT_NAME = process.env.PARTICIPANT_NAME || 'Ari Awaludin';
 const PARTICIPANT_ROLE = process.env.PARTICIPANT_ROLE || 'Programmer';
 const PARTICIPANT_AGENCY = process.env.PARTICIPANT_AGENCY || 'Pusat Pengembangan Sumber Daya Manusia Standardisasi dan Penilaian Kesesuaian';
 
+const months = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+];
+const shortMonths = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function buildCycle(endYear, endMonth) {
+  let startYear = endYear;
+  let startMonth = endMonth - 1;
+  if (startMonth < 0) {
+    startMonth = 11;
+    startYear -= 1;
+  }
+
+  const periodStart = `${startYear}-${pad2(startMonth + 1)}-21`;
+  const targetDateOnly = `${endYear}-${pad2(endMonth + 1)}-20`;
+  const targetOpensAt = `${targetDateOnly}T16:00:00+07:00`;
+  const targetClosesAt = `${endYear}-${pad2(endMonth + 1)}-22T23:59:59+07:00`;
+  const targetMonthName = `${months[endMonth]} ${endYear}`;
+  const startYearLabel = startYear !== endYear ? ` ${startYear}` : '';
+  const periodStr = `21 ${months[startMonth]}${startYearLabel} – 20 ${months[endMonth]} ${endYear}`;
+  const periodShortStr = `21 ${shortMonths[startMonth]}${startYearLabel} – 20 ${shortMonths[endMonth]} ${endYear}`;
+  const targetDateFormatted = `20 ${targetMonthName}`;
+
+  const [baseY, baseM] = PERIOD_START.split('-').map(Number);
+  const rawNum = (startYear - baseY) * 12 + ((startMonth + 1) - baseM) + 1;
+  const periodNumber = Number.isFinite(rawNum) && rawNum >= 1 ? rawNum : null;
+
+  return {
+    periodNumber,
+    targetOpensAt,
+    targetDateOnly,
+    targetClosesAt,
+    periodStart,
+    periodEnd: targetDateOnly,
+    periodStr,
+    periodShortStr,
+    targetMonthName,
+    targetDateFormatted,
+  };
+}
+
+/**
+ * Hitung periode magang aktif (mulai tiap tgl 21, berakhir tgl 20) beserta siklus sebelumnya.
+ */
+export function getInternshipCycleInfo(now = new Date()) {
+  const wibStr = now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' });
+  const wibDate = new Date(wibStr);
+  const year = wibDate.getFullYear();
+  const month = wibDate.getMonth();
+  const day = wibDate.getDate();
+
+  let activeEndYear = year;
+  let activeEndMonth = month;
+  if (day >= 21) {
+    activeEndMonth += 1;
+    if (activeEndMonth > 11) {
+      activeEndMonth = 0;
+      activeEndYear += 1;
+    }
+  }
+
+  let prevEndYear = activeEndYear;
+  let prevEndMonth = activeEndMonth - 1;
+  if (prevEndMonth < 0) {
+    prevEndMonth = 11;
+    prevEndYear -= 1;
+  }
+
+  const active = buildCycle(activeEndYear, activeEndMonth);
+  const rawPrevious = buildCycle(prevEndYear, prevEndMonth);
+  const previousCycle = rawPrevious.periodNumber ? rawPrevious : null;
+  const checkClaimCycle = day >= 21 && day <= 25 && previousCycle ? previousCycle : active;
+
+  return {
+    ...active,
+    dayOfMonthWib: day,
+    previousCycle,
+    checkClaimCycle,
+    checkClaimPeriodStart: checkClaimCycle.periodStart,
+  };
+}
+
+function resolveTargetCycle(cycleInfo, target = 'current') {
+  if (target === 'previous') {
+    return cycleInfo.previousCycle || cycleInfo;
+  }
+  if (typeof target === 'number' && Number.isInteger(target) && target >= 1) {
+    const [baseY, baseM] = PERIOD_START.split('-').map(Number);
+    const totalMonths = (baseY * 12) + baseM + (target - 1);
+    const endYear = Math.floor(totalMonths / 12);
+    const endMonth = totalMonths % 12;
+    return buildCycle(endYear, endMonth);
+  }
+  return cycleInfo;
+}
+
 export function getTodayWIB() {
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
@@ -61,24 +165,28 @@ export function calculateInternshipProgress(dateStr) {
 }
 
 /**
- * Generate rekapitulasi kehadiran dan status approval magang bulan ini
+ * Generate rekapitulasi kehadiran dan status approval per periode magang (tgl 21 - 20).
  */
-export async function getMonthlyRekap(token, cookie) {
-  const today = getTodayWIB();
-  const [year, month] = today.split('-').map(Number);
-  const monthStr = String(month).padStart(2, '0');
-  const startDate = `${year}-${monthStr}-01`;
-
-  const lastDay = new Date(year, month, 0).getDate();
-  const endDate = `${year}-${monthStr}-${String(lastDay).padStart(2, '0')}`;
+export async function getPeriodRekap(token, cookie, { target = 'current', now = new Date(), httpGet = axios.get } = {}) {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const cycleInfo = getInternshipCycleInfo(now);
+  const cycle = resolveTargetCycle(cycleInfo, target);
+  const startDate = cycle.periodStart;
+  const endDate = cycle.periodEnd;
 
   const bearerHeader = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
   const url = `https://monev-api.maganghub.kemnaker.go.id/api/v1/attendances?participant_id=${PARTICIPANT_ID}&start_date=${startDate}&end_date=${endDate}`;
 
-  const res = await axios.get(url, {
+  const res = await httpGet(url, {
     headers: {
       Authorization: bearerHeader,
       ...(cookie ? { Cookie: cookie } : {}),
+      ...(process.env.FRONTEND_BUILD_ID ? { 'x-frontend-build-id': process.env.FRONTEND_BUILD_ID } : {}),
       Origin: 'https://monev.maganghub.kemnaker.go.id',
       Referer: 'https://monev.maganghub.kemnaker.go.id/',
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -104,7 +212,11 @@ export async function getMonthlyRekap(token, cookie) {
   }
 
   const progress = calculateInternshipProgress(today);
-  const currentMonthName = getMonthNameID(month - 1);
+  const periodLabel = cycle.periodNumber ? `Periode ${cycle.periodNumber}` : 'Periode';
+  const periodHeading = `${periodLabel} (${cycle.periodStr})`;
+  const emptyHint = items.length === 0 && cycle.periodStart === cycleInfo.periodStart && cycleInfo.previousCycle
+    ? `\n<i>ℹ️ Periode baru berjalan — ketik <code>/rekap lalu</code> untuk lihat Periode ${cycleInfo.previousCycle.periodNumber}.</i>`
+    : '';
 
   return (
     `📊 <b>REKAP MAGANG & KEHADIRAN</b>\n` +
@@ -113,14 +225,22 @@ export async function getMonthlyRekap(token, cookie) {
     `🎯 <b>HARI KE-${progress.currentDay} DARI ${progress.totalDays}</b>\n` +
     `⏳ <b>Sisa ${progress.remainingDays} hari · ${progress.batch}</b>\n` +
     `📈 Progress: ${progress.progressBar}\n\n` +
-    `🗓️ <b>Statistik Bulan Ini (${currentMonthName} ${year}):</b>\n` +
+    `🗓️ <b>Statistik ${periodHeading}:</b>\n` +
     `  ✅ Hadir (PRESENT): <b>${presentCount} Hari</b>\n` +
     (otherCount > 0 ? `  ℹ️ Izin / Sakit: <b>${otherCount} Hari</b>\n` : '') +
     `  📋 Total Hari Kerja Tercatat: <b>${items.length} Hari</b>\n\n` +
     `📝 <b>Status Approval Mentor:</b>\n` +
     `  ✅ APPROVED: <b>${approvedCount}</b>\n` +
     `  ⏳ SUBMITTED (Pending): <b>${submittedCount}</b>\n` +
-    (rejectedCount > 0 ? `  ❌ REJECTED: <b>${rejectedCount}</b>\n` : '')
+    (rejectedCount > 0 ? `  ❌ REJECTED: <b>${rejectedCount}</b>\n` : '') +
+    emptyHint
   );
+}
+
+/**
+ * Alias kompatibilitas untuk pemanggil lama; menghitung rekap berdasarkan periode aktif (tgl 21 - 20).
+ */
+export async function getMonthlyRekap(token, cookie, options = {}) {
+  return getPeriodRekap(token, cookie, options);
 }
 
