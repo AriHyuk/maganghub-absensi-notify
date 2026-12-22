@@ -89,15 +89,26 @@ function formatDateIDShortWIB(dateInput) {
   }).format(new Date(dateInput));
 }
 
-function sanitizeClaim(data) {
-  if (!data || typeof data !== 'object') return null;
+function sanitizeClaim(data, expectedPeriodStart = null) {
+  const item = Array.isArray(data)
+    ? (expectedPeriodStart
+        ? data.find((row) => row?.period_start === expectedPeriodStart) || null
+        : data[0] || null)
+    : data;
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  if (expectedPeriodStart && item.period_start && item.period_start !== expectedPeriodStart) {
+    return null;
+  }
+  if (!item.period_start && !item.submitted_at && !item.result) {
+    return null;
+  }
   return {
-    period_start: data.period_start || null,
-    period_end: data.period_end || null,
-    result: data.result || null,
-    submitted_at: data.submitted_at || null,
-    payable_days: typeof data.payable_days === 'number' ? data.payable_days : null,
-    total_working_days: typeof data.total_working_days === 'number' ? data.total_working_days : null,
+    period_start: item.period_start || null,
+    period_end: item.period_end || null,
+    result: item.result || null,
+    submitted_at: item.submitted_at || null,
+    payable_days: typeof item.payable_days === 'number' ? item.payable_days : null,
+    total_working_days: typeof item.total_working_days === 'number' ? item.total_working_days : null,
   };
 }
 
@@ -124,7 +135,7 @@ export async function fetchPaymentClaim(token, cookie, periodStart, { httpGet = 
       headers: buildApiHeaders(token, cookie),
       timeout: 15000,
     });
-    return sanitizeClaim(res.data?.data);
+    return sanitizeClaim(res.data?.data, periodStart);
   } catch (err) {
     if (err.response?.status === 404) return null;
     throw err;
@@ -144,7 +155,7 @@ export async function getActivePaymentClaim(
   }
   try {
     const claim = session.token ? await fetchFn(session.token, session.cookie, periodStart) : null;
-    if (claim) return { claim, status: 'submitted' };
+    if (claim?.submitted_at) return { claim, status: 'submitted' };
     if (session.token) return { claim: null, status: 'verified_none' };
   } catch (err) {
     if ((err.response?.status === 401 || err.response?.status === 403) && session.cookie) {
@@ -152,7 +163,7 @@ export async function getActivePaymentClaim(
         const refreshed = await refreshFn(session.cookie);
         if (refreshed?.token) {
           const claim = await fetchFn(refreshed.token, refreshed.cookie, periodStart);
-          return { claim, status: claim ? 'submitted' : 'verified_none' };
+          return { claim: claim?.submitted_at ? claim : null, status: claim?.submitted_at ? 'submitted' : 'verified_none' };
         }
       } catch (refreshErr) {
         console.warn('⚠️ Gagal refresh saat cek klaim uang saku:', refreshErr.message);

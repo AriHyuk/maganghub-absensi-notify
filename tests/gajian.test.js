@@ -56,7 +56,7 @@ test('fetchPaymentClaim strips PII and returns null on 404', async () => {
     total_working_days: 20,
   });
 
-  const missing = await fetchPaymentClaim('jwt-token', '', '2026-12-21', {
+  const missing = await fetchPaymentClaim('jwt-token', '', '2026-11-21', {
     httpGet: async () => {
       const err = new Error('Not found');
       err.response = { status: 404 };
@@ -64,6 +64,33 @@ test('fetchPaymentClaim strips PII and returns null on 404', async () => {
     },
   });
   assert.equal(missing, null);
+
+  const paginated = await fetchPaymentClaim('jwt-token', '', '2026-11-21', {
+    httpGet: async () => ({
+      data: {
+        data: [
+          { ...SAMPLE_CLAIM_RESPONSE.data, period_start: '2026-10-21', submitted_at: '2026-11-20T16:00:00+07:00' },
+          SAMPLE_CLAIM_RESPONSE.data,
+        ],
+        page: 1,
+        page_size: 20,
+        total: 2,
+      },
+    }),
+  });
+  assert.deepEqual(paginated, {
+    period_start: '2026-11-21',
+    period_end: '2026-12-20',
+    result: 'PAYMENT_DUE',
+    submitted_at: '2026-12-20T16:38:48.167701+07:00',
+    payable_days: 20,
+    total_working_days: 20,
+  });
+
+  const emptyList = await fetchPaymentClaim('jwt-token', '', '2026-12-21', {
+    httpGet: async () => ({ data: { data: [], page: 1, page_size: 20, total: 0 } }),
+  });
+  assert.equal(emptyList, null);
 });
 
 test('getActivePaymentClaim retries once after 401 refresh and degrades cleanly on failure', async () => {
@@ -144,7 +171,8 @@ test('Dec 22 with submitted claim shows sudah diajukan and rolls next target to 
   });
 
   assert.match(msg, /Selasa, 22 Desember 2026/);
-  assert.match(msg, /Pagi, santai aja hari ini!/);
+  assert.match(msg, /Santai aja hari ini!/);
+  assert.doesNotMatch(msg, /Pagi, santai/);
   assert.match(msg, /sudah diajukan \(20 Des 2026 · 20\/20 hari kerja\)/);
   assert.match(msg, /Berikutnya: 20 Januari 2027 \(H-30\)\./);
   assert.doesNotMatch(msg, /Jendela pengajuan sedang dibuka/);
