@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { formatGajianCountdown } from './gajian.js';
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
 const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
@@ -192,13 +193,27 @@ export async function generateNarrativeJournal(
 /**
  * Sapaan pagi personal tanpa pengingat absen masuk.
  */
-export async function generateMorningMotivation(daysUntilGajian = 2, targetDateFormatted = '20 Oktober 2026') {
-  const countdown = daysUntilGajian === 0
-    ? `Hari ini pukul 16.00 WIB (${targetDateFormatted}).`
-    : `H-${daysUntilGajian} menuju pembukaan pengajuan (${targetDateFormatted}).`;
+export async function generateMorningMotivation(
+  daysUntilGajian = 2,
+  targetDateFormatted = '20 Oktober 2026',
+  { gajianInfo = null, now = new Date() } = {}
+) {
+  const todayLabel = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(now);
+  const countdown = gajianInfo
+    ? formatGajianCountdown(gajianInfo, now)
+    : (daysUntilGajian === 0
+        ? `Hari ini pukul 16.00 WIB (${targetDateFormatted}).`
+        : `H-${daysUntilGajian} menuju pembukaan pengajuan (${targetDateFormatted}).`);
 
   return (
-    `🌅 <b>Selamat pagi! Semangat ya hari ini.</b>\n\n` +
+    `🌅 <b>Selamat pagi! Semangat ya hari ini.</b>\n` +
+    `<i>${todayLabel}</i>\n\n` +
     `Pelan-pelan aja, kerjakan satu per satu. Kalau capek, jangan lupa istirahat ☕✨\n\n` +
     `💸 <b>Info uang saku:</b> ${countdown}`
   );

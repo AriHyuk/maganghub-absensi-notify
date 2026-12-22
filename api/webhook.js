@@ -566,7 +566,7 @@ export async function handleTelegramUpdate(req, res) {
       await sendTelegram(senderChatId, '🌅 <i>Menyusun briefing pagi (berita Tech/AI, Finance &amp; loker)...</i>');
       const gajianInfo = getGajianCycleInfo();
       const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
-      const greeting = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
+      const greeting = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted, { gajianInfo });
       const payload = await buildMorningDigestPayload({ trackState: true });
       await sendTelegram(
         senderChatId,

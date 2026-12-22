@@ -60,11 +60,48 @@ export function getGajianCycleInfo(now = new Date()) {
 /**
  * Hitung selisih hari menuju tanggal pembukaan
  */
-export function calculateDaysRemaining(targetDateStr) {
+export function calculateDaysRemaining(targetDateStr, now = new Date()) {
   const target = new Date(targetDateStr);
-  const now = new Date();
   const diffMs = target - now;
   return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+}
+
+function formatDateOnlyWIB(date) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Susun teks countdown uang saku untuk sapaan pagi berdasarkan fase jendela pengajuan.
+ */
+export function formatGajianCountdown(gajianInfo, now = new Date()) {
+  const opensAt = new Date(gajianInfo.targetOpensAt);
+  const closesAt = new Date(gajianInfo.targetClosesAt);
+  const todayWib = formatDateOnlyWIB(now);
+
+  if (now >= opensAt && now <= closesAt) {
+    const hoursLeft = Math.max(0, Math.ceil((closesAt - now) / (1000 * 60 * 60)));
+    const closesDateOnly = gajianInfo.targetClosesAt.slice(0, 10);
+    const deadlineText = todayWib === closesDateOnly
+      ? 'hari ini pukul 23.59 WIB'
+      : `22 ${gajianInfo.targetMonthName} pukul 23.59 WIB`;
+    return `🚨 Jendela pengajuan sedang dibuka! Batas akhir ${deadlineText} (sisa ${hoursLeft} jam).`;
+  }
+
+  if (now < opensAt) {
+    if (todayWib === gajianInfo.targetDateOnly) {
+      return `Hari ini pukul 16.00 WIB (${gajianInfo.targetDateFormatted}).`;
+    }
+    const days = calculateDaysRemaining(gajianInfo.targetOpensAt, now);
+    return `H-${days} menuju pembukaan pengajuan (${gajianInfo.targetDateFormatted}).`;
+  }
+
+  const nextCycle = getGajianCycleInfo(new Date(closesAt.getTime() + 60_000));
+  return `Periode pengajuan telah ditutup. Berikutnya: ${nextCycle.targetDateFormatted} pukul 16.00 WIB.`;
 }
 
 /**

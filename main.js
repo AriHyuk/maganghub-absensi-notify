@@ -104,7 +104,7 @@ async function checkStatus(date) {
   if ((currentHour === 8 || (currentHour === 7 && currentMinute >= 30)) && state.lastMorningAlarmDate !== targetDate) {
     console.log('🌅 Waktu salam pagi 07.30 WIB tiba!');
     const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
-    const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted);
+    const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted, { gajianInfo });
     let digestPayload = { text: '', replyMarkup: null };
     try {
       digestPayload = await buildMorningDigestPayload({ trackState: true });
