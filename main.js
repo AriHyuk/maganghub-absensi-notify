@@ -103,7 +103,7 @@ async function checkStatus(date) {
   let cachedClaimResult = null;
   const loadActiveClaim = async () => {
     if (!cachedClaimResult) {
-      cachedClaimResult = await getActivePaymentClaim(gajianInfo.periodStart);
+      cachedClaimResult = await getActivePaymentClaim(gajianInfo.checkClaimPeriodStart);
     }
     return cachedClaimResult;
   };

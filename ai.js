@@ -252,7 +252,7 @@ export async function generateMorningMotivation(
   let opener = fallbackOpener;
 
   if (useAi && aiFn) {
-    const vibe = claim?.submitted_at ? 'uang_saku_sudah_diajukan' : 'hari_kerja_biasa';
+    const vibe = claim?.submitted_at ? 'periode_sebelumnya_sudah_diajukan' : 'hari_kerja_biasa';
     const prompt = [
       `Tulis 1-2 kalimat sapaan pagi singkat (maksimal 160 karakter) dalam Bahasa Indonesia santai dan hangat untuk seorang programmer magang di hari ${weekday}.`,
       `Konteks ringan: ${vibe}. Variasi ke-${Math.abs(dayIndex) % 31}.`,

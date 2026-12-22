@@ -6,8 +6,61 @@ const PARTICIPANT_ID = process.env.PARTICIPANT_ID || '57aaeb80-9724-4ecd-a89e-e7
 const SCHEDULE_ID = process.env.SCHEDULE_ID || '19273eb6-983a-4b47-bb6e-6ff4c183c8b1';
 const PERIOD_START = process.env.PERIOD_START || '2026-09-21';
 
+const months = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+];
+const shortMonths = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function buildCycle(endYear, endMonth) {
+  let startYear = endYear;
+  let startMonth = endMonth - 1;
+  if (startMonth < 0) {
+    startMonth = 11;
+    startYear -= 1;
+  }
+
+  const periodStart = `${startYear}-${pad2(startMonth + 1)}-21`;
+  const targetDateOnly = `${endYear}-${pad2(endMonth + 1)}-20`;
+  const targetOpensAt = `${targetDateOnly}T16:00:00+07:00`;
+  const targetClosesAt = `${endYear}-${pad2(endMonth + 1)}-22T23:59:59+07:00`;
+  const targetMonthName = `${months[endMonth]} ${endYear}`;
+  const startYearLabel = startYear !== endYear ? ` ${startYear}` : '';
+  const periodStr = `21 ${months[startMonth]}${startYearLabel} – 20 ${months[endMonth]} ${endYear}`;
+  const periodShortStr = `21 ${shortMonths[startMonth]}${startYearLabel} – 20 ${shortMonths[endMonth]} ${endYear}`;
+  const targetDateFormatted = `20 ${targetMonthName}`;
+
+  const [baseY, baseM] = PERIOD_START.split('-').map(Number);
+  const rawNum = (startYear - baseY) * 12 + ((startMonth + 1) - baseM) + 1;
+  const periodNumber = Number.isFinite(rawNum) && rawNum >= 1 ? rawNum : null;
+
+  return {
+    periodNumber,
+    targetOpensAt,
+    targetDateOnly,
+    targetClosesAt,
+    periodStart,
+    periodEnd: targetDateOnly,
+    periodStr,
+    periodShortStr,
+    targetMonthName,
+    targetDateFormatted,
+  };
+}
+
 /**
- * Hitung siklus pengajuan uang saku bulanan MagangHub (buka tiap tgl 20 jam 16:00 WIB)
+ * Hitung periode magang aktif (mulai tiap tgl 21) beserta siklus sebelumnya.
  */
 export function getGajianCycleInfo(now = new Date()) {
   const wibStr = now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' });
@@ -16,49 +69,34 @@ export function getGajianCycleInfo(now = new Date()) {
   const month = wibDate.getMonth(); // 0-indexed
   const day = wibDate.getDate();
 
-  let targetYear = year;
-  let targetMonth = month;
-
-  // Jika sudah lewat tanggal 22, target pengajuan berikutnya adalah tanggal 20 bulan depan
-  if (day > 22) {
-    targetMonth += 1;
-    if (targetMonth > 11) {
-      targetMonth = 0;
-      targetYear += 1;
+  let activeEndYear = year;
+  let activeEndMonth = month;
+  if (day >= 21) {
+    activeEndMonth += 1;
+    if (activeEndMonth > 11) {
+      activeEndMonth = 0;
+      activeEndYear += 1;
     }
   }
 
-  const pad = (n) => String(n).padStart(2, '0');
-  const targetDateOnly = `${targetYear}-${pad(targetMonth + 1)}-20`;
-  const targetOpensAt = `${targetDateOnly}T16:00:00+07:00`;
-  const targetClosesAt = `${targetYear}-${pad(targetMonth + 1)}-22T23:59:59+07:00`;
-
-  let prevMonth = targetMonth - 1;
-  let prevYear = targetYear;
-  if (prevMonth < 0) {
-    prevMonth = 11;
-    prevYear -= 1;
+  let prevEndYear = activeEndYear;
+  let prevEndMonth = activeEndMonth - 1;
+  if (prevEndMonth < 0) {
+    prevEndMonth = 11;
+    prevEndYear -= 1;
   }
-  const periodStart = `${prevYear}-${pad(prevMonth + 1)}-21`;
-  const periodEnd = targetDateOnly;
-  const months = [
-    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
-  ];
 
-  const targetMonthName = `${months[targetMonth]} ${targetYear}`;
-  const periodStr = `21 ${months[prevMonth]} – 20 ${months[targetMonth]} ${targetYear}`;
-  const targetDateFormatted = `20 ${targetMonthName}`;
+  const active = buildCycle(activeEndYear, activeEndMonth);
+  const rawPrevious = buildCycle(prevEndYear, prevEndMonth);
+  const previousCycle = rawPrevious.periodNumber ? rawPrevious : null;
+  const checkClaimCycle = day >= 21 && day <= 25 && previousCycle ? previousCycle : active;
 
   return {
-    targetOpensAt,
-    targetDateOnly,
-    targetClosesAt,
-    periodStart,
-    periodEnd,
-    periodStr,
-    targetMonthName,
-    targetDateFormatted,
+    ...active,
+    dayOfMonthWib: day,
+    previousCycle,
+    checkClaimCycle,
+    checkClaimPeriodStart: checkClaimCycle.periodStart,
   };
 }
 
@@ -175,102 +213,166 @@ export async function getActivePaymentClaim(
   return { claim: null, status: 'unavailable' };
 }
 
+function formatClaimBadge(claim) {
+  const submittedDate = formatDateIDShortWIB(claim.submitted_at);
+  const daysPart = claim.payable_days !== null && claim.total_working_days !== null
+    ? ` · ${claim.payable_days}/${claim.total_working_days} hari kerja`
+    : '';
+  return `${submittedDate}${daysPart}`;
+}
+
+function formatPeriodLabel(cycle, fallback = '') {
+  return cycle?.periodNumber ? `Periode ${cycle.periodNumber}` : fallback;
+}
+
 /**
- * Susun teks countdown uang saku untuk sapaan pagi berdasarkan klaim API & fase jendela.
+ * Susun teks countdown uang saku untuk sapaan pagi berdasarkan periode aktif & klaim API.
  */
 export function formatGajianCountdown(
   gajianInfo,
   now = new Date(),
   { claim = null, claimStatus = 'verified_none' } = {}
 ) {
-  const opensAt = new Date(gajianInfo.targetOpensAt);
-  const closesAt = new Date(gajianInfo.targetClosesAt);
   const todayWib = formatDateOnlyWIB(now);
+  const activeOpensAt = new Date(gajianInfo.targetOpensAt);
+  const activeClosesAt = new Date(gajianInfo.targetClosesAt);
+  const activeLabel = formatPeriodLabel(gajianInfo, 'Periode aktif');
+  const activeDays = calculateDaysRemaining(gajianInfo.targetOpensAt, now);
 
-  if (claim?.submitted_at) {
-    const nextCycle = getGajianCycleInfo(new Date(closesAt.getTime() + 60_000));
-    const nextDays = calculateDaysRemaining(nextCycle.targetOpensAt, now);
-    const submittedDate = formatDateIDShortWIB(claim.submitted_at);
-    const daysPart = claim.payable_days !== null && claim.total_working_days !== null
-      ? ` · ${claim.payable_days}/${claim.total_working_days} hari kerja`
-      : '';
-    return `✅ Periode ${gajianInfo.periodStr} sudah diajukan (${submittedDate}${daysPart}). Berikutnya: ${nextCycle.targetDateFormatted} (H-${nextDays}).`;
+  const checkingPrev = gajianInfo.checkClaimCycle?.periodStart
+    && gajianInfo.checkClaimCycle.periodStart !== gajianInfo.periodStart;
+
+  if (checkingPrev) {
+    const prev = gajianInfo.checkClaimCycle;
+    const prevLabel = formatPeriodLabel(prev, 'Periode sebelumnya');
+    if (claim?.submitted_at) {
+      return `${activeLabel} (${gajianInfo.periodShortStr}): H-${activeDays} menuju pengajuan ${gajianInfo.targetDateFormatted}. ${prevLabel} sebelumnya sudah diajukan (${formatClaimBadge(claim)}).`;
+    }
+    const prevOpensAt = new Date(prev.targetOpensAt);
+    const prevClosesAt = new Date(prev.targetClosesAt);
+    if (now >= prevOpensAt && now <= prevClosesAt) {
+      const hoursLeft = Math.max(0, Math.ceil((prevClosesAt - now) / (1000 * 60 * 60)));
+      const prevClosesDateOnly = prev.targetClosesAt.slice(0, 10);
+      const deadlineText = todayWib === prevClosesDateOnly
+        ? 'hari ini pukul 23.59 WIB'
+        : `22 ${prev.targetMonthName} pukul 23.59 WIB`;
+      const suffix = claimStatus === 'unavailable' ? ' (status portal belum tercek)' : '';
+      return `🚨 Jendela pengajuan ${prevLabel} (${prev.periodShortStr}) sedang dibuka! Batas akhir ${deadlineText} (sisa ${hoursLeft} jam).${suffix}`;
+    }
+    const suffix = claimStatus === 'unavailable' ? ' (status klaim periode sebelumnya belum tercek)' : '';
+    return `${activeLabel} (${gajianInfo.periodShortStr}): H-${activeDays} menuju pengajuan ${gajianInfo.targetDateFormatted}.${suffix}`;
   }
 
-  if (now >= opensAt && now <= closesAt) {
-    const hoursLeft = Math.max(0, Math.ceil((closesAt - now) / (1000 * 60 * 60)));
+  if (claim?.submitted_at) {
+    const nextCycle = getGajianCycleInfo(new Date(activeClosesAt.getTime() + 60_000));
+    const nextDays = calculateDaysRemaining(nextCycle.targetOpensAt, now);
+    return `✅ ${activeLabel} (${gajianInfo.periodStr}) sudah diajukan (${formatClaimBadge(claim)}). Berikutnya: ${nextCycle.targetDateFormatted} (H-${nextDays}).`;
+  }
+
+  if (now >= activeOpensAt && now <= activeClosesAt) {
+    const hoursLeft = Math.max(0, Math.ceil((activeClosesAt - now) / (1000 * 60 * 60)));
     const closesDateOnly = gajianInfo.targetClosesAt.slice(0, 10);
     const deadlineText = todayWib === closesDateOnly
       ? 'hari ini pukul 23.59 WIB'
       : `22 ${gajianInfo.targetMonthName} pukul 23.59 WIB`;
     const suffix = claimStatus === 'unavailable' ? ' (status portal belum tercek)' : '';
-    return `🚨 Jendela pengajuan sedang dibuka! Batas akhir ${deadlineText} (sisa ${hoursLeft} jam).${suffix}`;
+    return `🚨 Jendela pengajuan ${activeLabel} sedang dibuka! Batas akhir ${deadlineText} (sisa ${hoursLeft} jam).${suffix}`;
   }
 
-  if (now < opensAt) {
+  if (now < activeOpensAt) {
     if (todayWib === gajianInfo.targetDateOnly) {
-      return `Hari ini pukul 16.00 WIB (${gajianInfo.targetDateFormatted}).`;
+      return `${activeLabel}: Hari ini pukul 16.00 WIB (${gajianInfo.targetDateFormatted}).`;
     }
-    const days = calculateDaysRemaining(gajianInfo.targetOpensAt, now);
-    return `H-${days} menuju pembukaan pengajuan (${gajianInfo.targetDateFormatted}).`;
+    return `${activeLabel} (${gajianInfo.periodShortStr}): H-${activeDays} menuju pembukaan pengajuan (${gajianInfo.targetDateFormatted}).`;
   }
 
-  const nextCycle = getGajianCycleInfo(new Date(closesAt.getTime() + 60_000));
+  const nextCycle = getGajianCycleInfo(new Date(activeClosesAt.getTime() + 60_000));
   return `Periode pengajuan telah ditutup. Berikutnya: ${nextCycle.targetDateFormatted} pukul 16.00 WIB.`;
 }
 
-/**
- * Fetch kesiapan pengajuan uang saku dari API Kemnaker
- */
-export async function getGajianReadiness(token, cookie) {
-  const url = `https://monev-api.maganghub.kemnaker.go.id/api/v1/payment/claims/readiness?participant_id=${PARTICIPANT_ID}&schedule_id=${SCHEDULE_ID}&period_start=${PERIOD_START}`;
-
-  const res = await axios.get(url, {
+async function fetchReadinessData(token, cookie, periodStart, { httpGet = axios.get } = {}) {
+  const url = `https://monev-api.maganghub.kemnaker.go.id/api/v1/payment/claims/readiness?participant_id=${PARTICIPANT_ID}&schedule_id=${SCHEDULE_ID}&period_start=${encodeURIComponent(periodStart)}`;
+  const res = await httpGet(url, {
     headers: buildApiHeaders(token, cookie),
     timeout: 15000,
   });
+  return res.data?.data || null;
+}
 
-  const data = res.data?.data;
+/**
+ * Fetch kesiapan pengajuan uang saku periode aktif dari API Kemnaker.
+ */
+export async function getGajianReadiness(token, cookie, { now = new Date(), httpGet = axios.get } = {}) {
+  const gajianInfo = getGajianCycleInfo(now);
+  const data = await fetchReadinessData(token, cookie, gajianInfo.periodStart, { httpGet });
   if (!data) throw new Error('Data klaim tidak ditemukan dari server.');
 
   const submission_window = data.submission_window || {};
-  const opensAt = new Date(submission_window.opens_at);
-  const closesAt = new Date(submission_window.closes_at);
-  const isOpen = submission_window.is_open;
+  const opensAt = new Date(submission_window.opens_at || gajianInfo.targetOpensAt);
+  const closesAt = new Date(submission_window.closes_at || gajianInfo.targetClosesAt);
+  const isOpen = Boolean(submission_window.is_open);
 
-  // Hitung countdown ringkas
-  const now = new Date();
-  const progress = calculateInternshipProgress();
-  const gajianInfo = getGajianCycleInfo(now);
-  const claim = await fetchPaymentClaim(token, cookie, gajianInfo.periodStart).catch(() => null);
+  const inPrevGrace = gajianInfo.dayOfMonthWib >= 21 && gajianInfo.dayOfMonthWib <= 25 && Boolean(gajianInfo.previousCycle);
+  let prevNote = '';
+  let prevOpenAlert = '';
+  if (inPrevGrace) {
+    const prev = gajianInfo.previousCycle;
+    const prevLabel = formatPeriodLabel(prev, 'Periode sebelumnya');
+    const prevClaim = await fetchPaymentClaim(token, cookie, prev.periodStart, { httpGet }).catch(() => null);
+    if (prevClaim?.submitted_at) {
+      prevNote = `\n📎 ${prevLabel} sebelumnya: ✅ Sudah diajukan (${formatClaimBadge(prevClaim)})`;
+    } else {
+      const prevReadiness = await fetchReadinessData(token, cookie, prev.periodStart, { httpGet }).catch(() => null);
+      const pw = prevReadiness?.submission_window;
+      if (pw?.is_open) {
+        const prevHours = Math.max(0, Math.ceil((new Date(pw.closes_at) - now) / (1000 * 60 * 60)));
+        prevOpenAlert = `🚨 <b>${prevLabel} (${prev.periodShortStr}) BELUM DIAJUKAN!</b> Sisa <b>${prevHours} jam lagi</b> sebelum ditutup.\n\n`;
+      } else {
+        prevNote = `\n📎 ${prevLabel} sebelumnya: status klaim belum terkonfirmasi.`;
+      }
+    }
+  }
+
+  const activeClaim = !inPrevGrace
+    ? await fetchPaymentClaim(token, cookie, gajianInfo.periodStart, { httpGet }).catch(() => null)
+    : null;
 
   let countdownText = '';
   let mentorNote = '<i>💡 Catatan: Yang berhak mengklik tombol "Ajukan Pembayaran" adalah <b>Mentor</b> kamu. Pastikan ingatkan mentor saat jendela dibuka ya!</i>';
-  if (claim?.submitted_at) {
-    const submittedDate = formatDateIDShortWIB(claim.submitted_at);
-    const daysPart = claim.payable_days !== null && claim.total_working_days !== null
-      ? ` · ${claim.payable_days}/${claim.total_working_days} hari kerja`
-      : '';
-    countdownText = `✅ <b>Sudah diajukan</b> (${submittedDate}${daysPart})`;
+  if (activeClaim?.submitted_at) {
+    countdownText = `✅ <b>Sudah diajukan</b> (${formatClaimBadge(activeClaim)})`;
     mentorNote = '<i>💡 Klaim periode ini sudah masuk dari mentor.</i>';
   } else if (isOpen) {
     const diffHours = Math.max(0, Math.ceil((closesAt - now) / (1000 * 60 * 60)));
     countdownText = `🚨 <b>JENDELA SEDANG DIBUKA!</b> Sisa <b>${diffHours} jam lagi</b> sebelum ditutup!`;
   } else if (now < opensAt) {
     const diffDays = Math.ceil((opensAt - now) / (1000 * 60 * 60 * 24));
-    countdownText = `⏳ <b>H-${diffDays}</b> menuju pembukaan pengajuan uang saku!`;
+    countdownText = `⏳ <b>H-${diffDays}</b> menuju pembukaan pengajuan (${formatDateIDShortWIB(opensAt)})`;
   } else {
     countdownText = `🔒 Periode pengajuan telah ditutup.`;
   }
+
+  const extraBlockers = (Array.isArray(data.blockers) ? data.blockers : [])
+    .filter((b) => b?.code && b.code !== 'SUBMISSION_WINDOW_CLOSED' && b.code !== 'CLAIM_ALREADY_EXISTS');
+  const blockerSection = extraBlockers.length > 0 && !activeClaim?.submitted_at
+    ? `\n\n🚧 <b>Yang perlu dipenuhi:</b>\n` +
+      extraBlockers.map((b) => `  • ${escapeHtml(b.message || b.code)}`).join('\n')
+    : '';
+
+  const progress = calculateInternshipProgress(formatDateOnlyWIB(now));
+  const activeLabel = formatPeriodLabel(gajianInfo, 'Periode Aktif');
 
   return (
     `👤 <b>${progress.name}</b> — <code>${progress.role}</code>\n` +
     `🏢 <i>${progress.agency}</i>\n` +
     `🎯 <b>HARI KE-${progress.currentDay} DARI ${progress.totalDays}</b> (Sisa ${progress.remainingDays} hari · ${progress.batch})\n` +
     `📈 Progress: ${progress.progressBar}\n\n` +
+    prevOpenAlert +
     `💸 <b>STATUS PENGAJUAN UANG SAKU MAGANG</b>\n` +
-    `📅 Periode: ${gajianInfo.periodStr}\n` +
-    `📊 Status Klaim: ${countdownText}\n\n` +
-    mentorNote
+    `📅 <b>${activeLabel}:</b> ${gajianInfo.periodStr}\n` +
+    `📊 Status Klaim: ${countdownText}` +
+    prevNote +
+    blockerSection +
+    `\n\n${mentorNote}`
   );
 }
