@@ -5,7 +5,7 @@ import { isAuthorizedTelegramMessage } from '../telegramAuth.js';
 import axios from 'axios';
 import { generateJournalDraft, generateMorningMotivation, generateNarrativeJournal } from '../ai.js';
 import { getMonthlyRekap, calculateInternshipProgress } from '../rekap.js';
-import { getGajianReadiness, getGajianCycleInfo, calculateDaysRemaining } from '../gajian.js';
+import { getGajianReadiness, getGajianCycleInfo, calculateDaysRemaining, getActivePaymentClaim } from '../gajian.js';
 import { buildMorningDigestPayload } from '../morningDigest.js';
 import {
   loadJobProfile,
@@ -566,7 +566,12 @@ export async function handleTelegramUpdate(req, res) {
       await sendTelegram(senderChatId, '🌅 <i>Menyusun briefing pagi (berita Tech/AI, Finance &amp; loker)...</i>');
       const gajianInfo = getGajianCycleInfo();
       const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
-      const greeting = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted, { gajianInfo });
+      const { claim, status: claimStatus } = await getActivePaymentClaim(gajianInfo.periodStart);
+      const greeting = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted, {
+        gajianInfo,
+        claim,
+        claimStatus,
+      });
       const payload = await buildMorningDigestPayload({ trackState: true });
       await sendTelegram(
         senderChatId,

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { calculateInternshipProgress } from './rekap.js';
+import { getSession, refreshAccessToken } from './sessionStore.js';
 
 const PARTICIPANT_ID = process.env.PARTICIPANT_ID || '57aaeb80-9724-4ecd-a89e-e7ad2abbf8ca';
 const SCHEDULE_ID = process.env.SCHEDULE_ID || '19273eb6-983a-4b47-bb6e-6ff4c183c8b1';
@@ -38,6 +39,8 @@ export function getGajianCycleInfo(now = new Date()) {
     prevMonth = 11;
     prevYear -= 1;
   }
+  const periodStart = `${prevYear}-${pad(prevMonth + 1)}-21`;
+  const periodEnd = targetDateOnly;
   const months = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
@@ -51,6 +54,8 @@ export function getGajianCycleInfo(now = new Date()) {
     targetOpensAt,
     targetDateOnly,
     targetClosesAt,
+    periodStart,
+    periodEnd,
     periodStr,
     targetMonthName,
     targetDateFormatted,
@@ -75,13 +80,111 @@ function formatDateOnlyWIB(date) {
   }).format(date);
 }
 
+function formatDateIDShortWIB(dateInput) {
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(dateInput));
+}
+
+function sanitizeClaim(data) {
+  if (!data || typeof data !== 'object') return null;
+  return {
+    period_start: data.period_start || null,
+    period_end: data.period_end || null,
+    result: data.result || null,
+    submitted_at: data.submitted_at || null,
+    payable_days: typeof data.payable_days === 'number' ? data.payable_days : null,
+    total_working_days: typeof data.total_working_days === 'number' ? data.total_working_days : null,
+  };
+}
+
+function buildApiHeaders(token, cookie) {
+  const bearerHeader = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
+  return {
+    Authorization: bearerHeader,
+    ...(cookie ? { Cookie: cookie } : {}),
+    ...(process.env.FRONTEND_BUILD_ID ? { 'x-frontend-build-id': process.env.FRONTEND_BUILD_ID } : {}),
+    Origin: 'https://monev.maganghub.kemnaker.go.id',
+    Referer: 'https://monev.maganghub.kemnaker.go.id/',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  };
+}
+
 /**
- * Susun teks countdown uang saku untuk sapaan pagi berdasarkan fase jendela pengajuan.
+ * Ambil ringkasan klaim uang saku tanpa field PII (NIK, email, rekening).
  */
-export function formatGajianCountdown(gajianInfo, now = new Date()) {
+export async function fetchPaymentClaim(token, cookie, periodStart, { httpGet = axios.get } = {}) {
+  if (!token || !periodStart) return null;
+  const url = `https://monev-api.maganghub.kemnaker.go.id/api/v1/payment/claims?period_start=${encodeURIComponent(periodStart)}`;
+  try {
+    const res = await httpGet(url, {
+      headers: buildApiHeaders(token, cookie),
+      timeout: 15000,
+    });
+    return sanitizeClaim(res.data?.data);
+  } catch (err) {
+    if (err.response?.status === 404) return null;
+    throw err;
+  }
+}
+
+/**
+ * Cek klaim aktif dengan auto-refresh sekali jika 401/403; aman dipanggil dari cron/sapaan.
+ */
+export async function getActivePaymentClaim(
+  periodStart,
+  { getSessionFn = getSession, refreshFn = refreshAccessToken, fetchFn = fetchPaymentClaim } = {}
+) {
+  const session = await getSessionFn();
+  if (!session?.token && !session?.cookie) {
+    return { claim: null, status: 'unavailable' };
+  }
+  try {
+    const claim = session.token ? await fetchFn(session.token, session.cookie, periodStart) : null;
+    if (claim) return { claim, status: 'submitted' };
+    if (session.token) return { claim: null, status: 'verified_none' };
+  } catch (err) {
+    if ((err.response?.status === 401 || err.response?.status === 403) && session.cookie) {
+      try {
+        const refreshed = await refreshFn(session.cookie);
+        if (refreshed?.token) {
+          const claim = await fetchFn(refreshed.token, refreshed.cookie, periodStart);
+          return { claim, status: claim ? 'submitted' : 'verified_none' };
+        }
+      } catch (refreshErr) {
+        console.warn('⚠️ Gagal refresh saat cek klaim uang saku:', refreshErr.message);
+      }
+    } else {
+      console.warn('⚠️ Gagal cek klaim uang saku:', err.response?.data?.message || err.message);
+    }
+  }
+  return { claim: null, status: 'unavailable' };
+}
+
+/**
+ * Susun teks countdown uang saku untuk sapaan pagi berdasarkan klaim API & fase jendela.
+ */
+export function formatGajianCountdown(
+  gajianInfo,
+  now = new Date(),
+  { claim = null, claimStatus = 'verified_none' } = {}
+) {
   const opensAt = new Date(gajianInfo.targetOpensAt);
   const closesAt = new Date(gajianInfo.targetClosesAt);
   const todayWib = formatDateOnlyWIB(now);
+
+  if (claim?.submitted_at) {
+    const nextCycle = getGajianCycleInfo(new Date(closesAt.getTime() + 60_000));
+    const nextDays = calculateDaysRemaining(nextCycle.targetOpensAt, now);
+    const submittedDate = formatDateIDShortWIB(claim.submitted_at);
+    const daysPart = claim.payable_days !== null && claim.total_working_days !== null
+      ? ` · ${claim.payable_days}/${claim.total_working_days} hari kerja`
+      : '';
+    return `✅ Periode ${gajianInfo.periodStr} sudah diajukan (${submittedDate}${daysPart}). Berikutnya: ${nextCycle.targetDateFormatted} (H-${nextDays}).`;
+  }
 
   if (now >= opensAt && now <= closesAt) {
     const hoursLeft = Math.max(0, Math.ceil((closesAt - now) / (1000 * 60 * 60)));
@@ -89,7 +192,8 @@ export function formatGajianCountdown(gajianInfo, now = new Date()) {
     const deadlineText = todayWib === closesDateOnly
       ? 'hari ini pukul 23.59 WIB'
       : `22 ${gajianInfo.targetMonthName} pukul 23.59 WIB`;
-    return `🚨 Jendela pengajuan sedang dibuka! Batas akhir ${deadlineText} (sisa ${hoursLeft} jam).`;
+    const suffix = claimStatus === 'unavailable' ? ' (status portal belum tercek)' : '';
+    return `🚨 Jendela pengajuan sedang dibuka! Batas akhir ${deadlineText} (sisa ${hoursLeft} jam).${suffix}`;
   }
 
   if (now < opensAt) {
@@ -108,17 +212,10 @@ export function formatGajianCountdown(gajianInfo, now = new Date()) {
  * Fetch kesiapan pengajuan uang saku dari API Kemnaker
  */
 export async function getGajianReadiness(token, cookie) {
-  const bearerHeader = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
   const url = `https://monev-api.maganghub.kemnaker.go.id/api/v1/payment/claims/readiness?participant_id=${PARTICIPANT_ID}&schedule_id=${SCHEDULE_ID}&period_start=${PERIOD_START}`;
 
   const res = await axios.get(url, {
-    headers: {
-      Authorization: bearerHeader,
-      ...(cookie ? { Cookie: cookie } : {}),
-      Origin: 'https://monev.maganghub.kemnaker.go.id',
-      Referer: 'https://monev.maganghub.kemnaker.go.id/',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    },
+    headers: buildApiHeaders(token, cookie),
     timeout: 15000,
   });
 
@@ -132,8 +229,20 @@ export async function getGajianReadiness(token, cookie) {
 
   // Hitung countdown ringkas
   const now = new Date();
+  const progress = calculateInternshipProgress();
+  const gajianInfo = getGajianCycleInfo(now);
+  const claim = await fetchPaymentClaim(token, cookie, gajianInfo.periodStart).catch(() => null);
+
   let countdownText = '';
-  if (isOpen) {
+  let mentorNote = '<i>💡 Catatan: Yang berhak mengklik tombol "Ajukan Pembayaran" adalah <b>Mentor</b> kamu. Pastikan ingatkan mentor saat jendela dibuka ya!</i>';
+  if (claim?.submitted_at) {
+    const submittedDate = formatDateIDShortWIB(claim.submitted_at);
+    const daysPart = claim.payable_days !== null && claim.total_working_days !== null
+      ? ` · ${claim.payable_days}/${claim.total_working_days} hari kerja`
+      : '';
+    countdownText = `✅ <b>Sudah diajukan</b> (${submittedDate}${daysPart})`;
+    mentorNote = '<i>💡 Klaim periode ini sudah masuk dari mentor.</i>';
+  } else if (isOpen) {
     const diffHours = Math.max(0, Math.ceil((closesAt - now) / (1000 * 60 * 60)));
     countdownText = `🚨 <b>JENDELA SEDANG DIBUKA!</b> Sisa <b>${diffHours} jam lagi</b> sebelum ditutup!`;
   } else if (now < opensAt) {
@@ -143,9 +252,6 @@ export async function getGajianReadiness(token, cookie) {
     countdownText = `🔒 Periode pengajuan telah ditutup.`;
   }
 
-  const progress = calculateInternshipProgress();
-  const gajianInfo = getGajianCycleInfo(now);
-
   return (
     `👤 <b>${progress.name}</b> — <code>${progress.role}</code>\n` +
     `🏢 <i>${progress.agency}</i>\n` +
@@ -154,6 +260,6 @@ export async function getGajianReadiness(token, cookie) {
     `💸 <b>STATUS PENGAJUAN UANG SAKU MAGANG</b>\n` +
     `📅 Periode: ${gajianInfo.periodStr}\n` +
     `📊 Status Klaim: ${countdownText}\n\n` +
-    `<i>💡 Catatan: Yang berhak mengklik tombol "Ajukan Pembayaran" adalah <b>Mentor</b> kamu. Pastikan ingatkan mentor saat jendela dibuka ya!</i>`
+    mentorNote
   );
 }

@@ -4,7 +4,7 @@ import path from 'path';
 import axios from 'axios';
 import { generateMorningMotivation } from './ai.js';
 import { buildMorningDigestPayload } from './morningDigest.js';
-import { calculateDaysRemaining, getGajianCycleInfo } from './gajian.js';
+import { calculateDaysRemaining, getGajianCycleInfo, getActivePaymentClaim } from './gajian.js';
 import { readAttendance, todayWIB } from './attendance.js';
 import { processReminder } from './reminders.js';
 import { isAuthorizedTelegramMessage } from './telegramAuth.js';
@@ -100,11 +100,24 @@ async function checkStatus(date) {
   await maybeProactiveRefresh(state);
   const gajianInfo = getGajianCycleInfo();
 
+  let cachedClaimResult = null;
+  const loadActiveClaim = async () => {
+    if (!cachedClaimResult) {
+      cachedClaimResult = await getActivePaymentClaim(gajianInfo.periodStart);
+    }
+    return cachedClaimResult;
+  };
+
   // Kirim satu kali mulai 07.30 sampai 08.59 WIB.
   if ((currentHour === 8 || (currentHour === 7 && currentMinute >= 30)) && state.lastMorningAlarmDate !== targetDate) {
     console.log('🌅 Waktu salam pagi 07.30 WIB tiba!');
     const daysUntilGajian = calculateDaysRemaining(gajianInfo.targetOpensAt);
-    const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted, { gajianInfo });
+    const { claim, status: claimStatus } = await loadActiveClaim();
+    const motivationMessage = await generateMorningMotivation(daysUntilGajian, gajianInfo.targetDateFormatted, {
+      gajianInfo,
+      claim,
+      claimStatus,
+    });
     let digestPayload = { text: '', replyMarkup: null };
     try {
       digestPayload = await buildMorningDigestPayload({ trackState: true });
@@ -119,21 +132,28 @@ async function checkStatus(date) {
 
   // FITUR: ALERT PEMBUKAAN JENDELA PENGAJUAN (Setiap Tanggal 20 Jam 16:00 WIB)
   if (targetDate === gajianInfo.targetDateOnly && currentHour >= 16 && state.submissionAlertDate !== gajianInfo.targetDateOnly) {
-    console.log('🚨 Jendela pengajuan uang saku resmi dibuka! Mengirim notifikasi darurat...');
-    await sendTelegramNotification(
-      `🚨 <b>PERHATIAN: JENDELA PENGAJUAN UANG SAKU RESMI DIBUKA!</b> 🚨\n\n` +
-      `Periode pengajuan uang saku bulan ini telah dibuka mulai <b>pukul 16:00 WIB hari ini</b> (${gajianInfo.periodStr}).\n` +
-      `⏰ <b>Batas Akhir:</b> 22 ${gajianInfo.targetMonthName} pukul 23:59 WIB (HANYA 2 HARI!).\n\n` +
-      `Segera hubungi dan ingatkan <b>Mentor</b> kamu untuk mengklik tombol <b>Ajukan Pembayaran</b> di portal MagangHub sekarang juga!`,
-      CHAT_ID,
-      {
-        inline_keyboard: [
-          [{ text: '🌐 Buka Portal Uang Saku', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/stipend' }],
-        ],
-      }
-    );
-    state.submissionAlertDate = gajianInfo.targetDateOnly;
-    saveState(state);
+    const { claim } = await loadActiveClaim();
+    if (claim?.submitted_at) {
+      console.log('✅ Pengajuan uang saku sudah disubmit mentor, skip alert pembukaan.');
+      state.submissionAlertDate = gajianInfo.targetDateOnly;
+      saveState(state);
+    } else {
+      console.log('🚨 Jendela pengajuan uang saku resmi dibuka! Mengirim notifikasi darurat...');
+      await sendTelegramNotification(
+        `🚨 <b>PERHATIAN: JENDELA PENGAJUAN UANG SAKU RESMI DIBUKA!</b> 🚨\n\n` +
+        `Periode pengajuan uang saku bulan ini telah dibuka mulai <b>pukul 16:00 WIB hari ini</b> (${gajianInfo.periodStr}).\n` +
+        `⏰ <b>Batas Akhir:</b> 22 ${gajianInfo.targetMonthName} pukul 23:59 WIB (HANYA 2 HARI!).\n\n` +
+        `Segera hubungi dan ingatkan <b>Mentor</b> kamu untuk mengklik tombol <b>Ajukan Pembayaran</b> di portal MagangHub sekarang juga!`,
+        CHAT_ID,
+        {
+          inline_keyboard: [
+            [{ text: '🌐 Buka Portal Uang Saku', url: 'https://monev.maganghub.kemnaker.go.id/dashboard/stipend' }],
+          ],
+        }
+      );
+      state.submissionAlertDate = gajianInfo.targetDateOnly;
+      saveState(state);
+    }
   }
 
   const result = await readAttendance(targetDate);

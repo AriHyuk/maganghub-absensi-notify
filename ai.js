@@ -190,13 +190,45 @@ export async function generateNarrativeJournal(
   return draft;
 }
 
+const FALLBACK_MORNING_OPENERS = [
+  'Kopi dulu sebentar, baru cicil satu task paling ringan biar ritmenya kebentuk ☕',
+  'Nggak perlu langsung ngebut — yang penting hari ini ada satu progress nyata yang beres.',
+  'Cek prioritas pagi ini, beresin yang paling ganggu dulu supaya siang lebih santai.',
+  'Gas tipis-tipis aja, jangan lupa minum air dan istirahat mata tiap beberapa jam.',
+  'Kalau ada blocker, catat dan lempar lebih pagi biar nggak numpuk pas sore.',
+  'Ambil satu masalah kecil dulu buat pemanasan, sisanya biasanya ikut ngalir.',
+  'Fokus ke hal yang bisa dikontrol hari ini; bug dan drama kerjaan diselesaikan satu per satu.',
+  'Tutup hari nanti dengan catatan rapi biar pas sore tinggal santai.',
+];
+
+function escapeHtmlPlain(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function getWibDayIndex(now) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now).split('-').map(Number);
+  return Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / 86_400_000);
+}
+
 /**
- * Sapaan pagi personal tanpa pengingat absen masuk.
+ * Sapaan pagi dinamis dengan tanggal WIB dan status uang saku yang deterministik.
  */
 export async function generateMorningMotivation(
   daysUntilGajian = 2,
   targetDateFormatted = '20 Oktober 2026',
-  { gajianInfo = null, now = new Date() } = {}
+  {
+    gajianInfo = null,
+    now = new Date(),
+    claim = null,
+    claimStatus = 'unavailable',
+    aiFn = generateTextWithAI,
+    useAi = true,
+  } = {}
 ) {
   const todayLabel = new Intl.DateTimeFormat('id-ID', {
     timeZone: 'Asia/Jakarta',
@@ -205,16 +237,45 @@ export async function generateMorningMotivation(
     month: 'long',
     year: 'numeric',
   }).format(now);
+  const weekday = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    weekday: 'long',
+  }).format(now);
   const countdown = gajianInfo
-    ? formatGajianCountdown(gajianInfo, now)
+    ? formatGajianCountdown(gajianInfo, now, { claim, claimStatus })
     : (daysUntilGajian === 0
         ? `Hari ini pukul 16.00 WIB (${targetDateFormatted}).`
         : `H-${daysUntilGajian} menuju pembukaan pengajuan (${targetDateFormatted}).`);
 
+  const dayIndex = getWibDayIndex(now);
+  const fallbackOpener = FALLBACK_MORNING_OPENERS[Math.abs(dayIndex) % FALLBACK_MORNING_OPENERS.length];
+  let opener = fallbackOpener;
+
+  if (useAi && aiFn) {
+    const vibe = claim?.submitted_at ? 'uang_saku_sudah_diajukan' : 'hari_kerja_biasa';
+    const prompt = [
+      `Tulis 1-2 kalimat sapaan pagi singkat (maksimal 160 karakter) dalam Bahasa Indonesia santai dan hangat untuk seorang programmer magang di hari ${weekday}.`,
+      `Konteks ringan: ${vibe}. Variasi ke-${Math.abs(dayIndex) % 31}.`,
+      'Aturan: teks biasa tanpa tag HTML, tanpa markdown, tanpa tanda kutip, JANGAN sebut tanggal atau nominal uang, JANGAN mengarang status absensi/gaji.',
+    ].join('\n');
+    try {
+      const generated = await aiFn(prompt, { temperature: 0.9, maxOutputTokens: 120 });
+      const cleaned = String(generated || '')
+        .replace(/^["'“”]+|["'“”]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned && cleaned.length <= 220) {
+        opener = cleaned;
+      }
+    } catch {
+      opener = fallbackOpener;
+    }
+  }
+
   return (
-    `🌅 <b>Selamat pagi! Semangat ya hari ini.</b>\n` +
+    `🌅 <b>Selamat pagi!</b>\n` +
     `<i>${todayLabel}</i>\n\n` +
-    `Pelan-pelan aja, kerjakan satu per satu. Kalau capek, jangan lupa istirahat ☕✨\n\n` +
-    `💸 <b>Info uang saku:</b> ${countdown}`
+    `${escapeHtmlPlain(opener)}\n\n` +
+    `💸 <b>Info uang saku:</b> ${escapeHtmlPlain(countdown)}`
   );
 }
