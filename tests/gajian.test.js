@@ -309,7 +309,14 @@ test('generateMorningMotivation rotates fallback openers and escapes AI HTML', a
   const escaped = await generateMorningMotivation(1, info.targetDateFormatted, {
     gajianInfo: info,
     now: new Date('2026-12-22T08:30:00+07:00'),
-    aiFn: async () => 'Gas <script>alert(1)</script> & ngopi',
+    aiFn: async () => 'Gas <script>alert(1)</script> & ngopi!',
   });
-  assert.match(escaped, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; ngopi/);
+  assert.match(escaped, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; ngopi!/);
+
+  const truncated = await generateMorningMotivation(1, info.targetDateFormatted, {
+    gajianInfo: info,
+    now: new Date('2026-12-22T08:30:00+07:00'),
+    aiFn: async () => 'Sem',
+  });
+  assert.doesNotMatch(truncated, /\nSem\n/);
 });

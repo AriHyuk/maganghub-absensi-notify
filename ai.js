@@ -29,18 +29,20 @@ Output HANYA teks jurnal dalam format markdown bersih tanpa kata pembuka/penutup
 /**
  * Panggil AI via Google Gemini API
  */
-async function callGemini(promptText, { temperature = 0.7, maxOutputTokens = 2048 } = {}) {
+async function callGemini(promptText, { temperature = 0.7, maxOutputTokens = 2048, thinkingBudget = null } = {}) {
   const apiKey = process.env.GEMINI_API_KEY?.trim() || GEMINI_API_KEY;
   if (!apiKey) return null;
   const model = process.env.GEMINI_MODEL?.trim() || GEMINI_MODEL;
+  const generationConfig = {
+    temperature,
+    maxOutputTokens,
+    ...(thinkingBudget !== null ? { thinkingConfig: { thinkingBudget } } : {}),
+  };
   const res = await axios.post(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
     {
       contents: [{ parts: [{ text: promptText }] }],
-      generationConfig: {
-        temperature,
-        maxOutputTokens,
-      },
+      generationConfig,
     },
     { timeout: 20000, signal: AbortSignal.timeout(20000) }
   );
@@ -258,14 +260,14 @@ export async function generateMorningMotivation(
       'Aturan: teks biasa tanpa tag HTML, tanpa markdown, tanpa tanda kutip, JANGAN ulangi sapaan "Selamat pagi"/"Pagi" karena sudah ada di judul, JANGAN sebut tanggal atau nominal uang, JANGAN menyinggung status absensi, kode, atau pengajuan uang saku.',
     ].join('\n');
     try {
-      const generated = await aiFn(prompt, { temperature: 0.9, maxOutputTokens: 512 });
+      const generated = await aiFn(prompt, { temperature: 0.9, maxOutputTokens: 512, thinkingBudget: 0 });
       const rawClean = String(generated || '')
         .replace(/^["'“”]+|["'“”]+$/g, '')
         .replace(/^(selamat\s+)?pagi[,!.\s—-]*/i, '')
         .replace(/\s+/g, ' ')
         .trim();
       const cleaned = rawClean ? rawClean.charAt(0).toUpperCase() + rawClean.slice(1) : '';
-      if (cleaned && cleaned.length <= 220) {
+      if (cleaned.length >= 20 && cleaned.length <= 220 && /([.!?]|\p{Extended_Pictographic})$/u.test(cleaned)) {
         opener = cleaned;
       }
     } catch {
